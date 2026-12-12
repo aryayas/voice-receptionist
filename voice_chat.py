@@ -3,6 +3,7 @@
 B3: replies are STREAMED by default - Priya starts speaking her first sentence
 while Gemini is still writing the rest. Use --no-stream to compare with B2.
 --barge-in lets you interrupt her mid-sentence (use headphones for best results).
+B4: Priya uses tools to check real slots and book appointments (data/clinic.db).
 
 Examples:
     python voice_chat.py                       # mic + Whisper + Edge, streaming
@@ -13,6 +14,8 @@ Examples:
     python voice_chat.py --keyboard --mute     # pure text chat (watch the text stream in)
     python voice_chat.py --barge-in            # interrupt Priya (laptop speakers)
     python voice_chat.py --barge-in --barge-factor 1.5   # with headphones: more sensitive
+    python voice_chat.py --no-tools            # B3 behaviour: no calendar access
+    python clinic_admin.py list                # see what Priya booked
 
 Say "bye" (or "alvida") to end the call. Ctrl+C also stops it.
 """
@@ -21,6 +24,8 @@ import argparse
 import sys
 
 from voice import bargein
+from voice.clinic import ClinicCalendar
+from voice.tools import Toolbox
 from voice import stt as stt_module
 from voice import tts as tts_module
 from voice.agent import (KeyboardInput, MicInput, PrintOutput, SpeakerOutput,
@@ -77,6 +82,8 @@ def main() -> int:
     parser.add_argument("--barge-in", action="store_true", help="let the caller interrupt Priya")
     parser.add_argument("--barge-factor", type=float, default=4.0,
                         help="how much louder you must be while Priya talks (4 speakers, 1.5 headphones)")
+    parser.add_argument("--no-tools", action="store_true", help="no calendar access (B3 mode)")
+    parser.add_argument("--quiet-tools", action="store_true", help="don't print tool calls")
     parser.add_argument("--max-turns", type=int, default=20)
     args = parser.parse_args()
 
@@ -89,13 +96,17 @@ def main() -> int:
     factory = bargein.make_monitor_factory(factor=args.barge_factor) if barge_in else None
     mouth = (PrintOutput() if args.mute
              else SpeakerOutput(tts_module.get_engine(args.tts), barge_in_factory=factory))
-    agent = VoiceAgent(ears, Receptionist(), mouth, stream=not args.no_stream)
+    toolbox = None if args.no_tools else Toolbox(ClinicCalendar())
+    on_tool = (lambda line: None) if args.quiet_tools else (lambda line: print(f"  [tool] {line}"))
+    brain = Receptionist(toolbox=toolbox, on_tool=on_tool)
+    agent = VoiceAgent(ears, brain, mouth, stream=not args.no_stream)
 
     print("=" * 60)
     print(f" Priya @ Sharma Dental Clinic  |  ears: {'keyboard' if args.keyboard else args.stt}"
           f"  |  voice: {'muted' if args.mute else args.tts}"
           f"  |  {'non-streaming' if args.no_stream else 'streaming'}"
-          f"{'  |  barge-in ON' if barge_in else ''}")
+          f"{'  |  barge-in ON' if barge_in else ''}"
+          f"  |  tools {'OFF' if args.no_tools else 'ON'}")
     print(" Say 'bye' to end.  Ctrl+C to quit.")
     print("=" * 60)
 

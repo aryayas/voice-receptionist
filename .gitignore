@@ -16,6 +16,9 @@ audio/samples/*
 # Downloaded model weights
 models/
 
+# Clinic database (real patient data stays local)
+data/
+
 # Editors / OS
 .vscode/
 .DS_Store

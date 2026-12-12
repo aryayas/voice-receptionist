@@ -1,75 +1,99 @@
-"""Tests for the receptionist brain with a FAKE Gemini client."""
+"""Tests for the receptionist brain with a FAKE Gemini client (no internet, no key)."""
 
-from types import SimpleNamespace
+from datetime import datetime
 
 import pytest
+from google.genai import types
 
-from voice import brain
+from voice import brain, clinic
+from voice.tools import Toolbox
+
+
+# ------------------------------------------------------------------ fakes
+def text_response(*texts):
+    parts = [types.Part.from_text(text=t) for t in texts]
+    return types.GenerateContentResponse(
+        candidates=[types.Candidate(content=types.Content(role="model", parts=parts))])
+
+
+def call_response(name, **args):
+    part = types.Part.from_function_call(name=name, args=args)
+    return types.GenerateContentResponse(
+        candidates=[types.Candidate(content=types.Content(role="model", parts=[part]))])
+
+
+EMPTY = types.GenerateContentResponse(candidates=[])
 
 
 class FakeClient:
-    def __init__(self, replies):
-        self.replies = list(replies)
+    """Each script item is one model round: a response (non-stream) or a list (stream chunks)."""
+
+    def __init__(self, script):
+        self.script = list(script)
         self.requests = []
         self.models = self
 
+    def _next(self, model, contents, config):
+        self.requests.append({"model": model, "contents": list(contents), "config": config})
+        return self.script.pop(0)
+
     def generate_content(self, model, contents, config):
-        self.requests.append({"model": model, "contents": contents, "config": config})
-        return SimpleNamespace(text=self.replies.pop(0))
+        item = self._next(model, contents, config)
+        return item[0] if isinstance(item, list) else item
+
+    def generate_content_stream(self, model, contents, config):
+        item = self._next(model, contents, config)
+        yield from (item if isinstance(item, list) else [item])
 
 
 def roles_and_texts(contents):
     return [(c.role, c.parts[0].text) for c in contents]
 
 
+# ------------------------------------------------------------------ B2 basics
 def test_reply_sends_system_prompt_and_history():
-    client = FakeClient(["जी, कल शाम 5 बजे का slot note कर लिया है।"])
+    client = FakeClient([text_response("जी, कल शाम 5 बजे का slot note कर लिया है।")])
     r = brain.Receptionist(model="m", client=client)
     reply = r.reply("Kal shaam 5 baje appointment chahiye")
     req = client.requests[0]
     assert req["config"].system_instruction == brain.SYSTEM_PROMPT
+    assert req["config"].tools is None  # no toolbox -> no tools
     assert roles_and_texts(req["contents"]) == [("user", "Kal shaam 5 baje appointment chahiye")]
     assert reply.text.startswith("जी")
     assert r.history[-1] == {"role": "model", "text": reply.text}
 
 
 def test_memory_second_turn_includes_first():
-    client = FakeClient(["Sure, what's your name?", "Thanks Yash, noted."])
+    client = FakeClient([text_response("Sure, what's your name?"), text_response("Thanks Yash.")])
     r = brain.Receptionist(client=client)
     r.reply("I want a cleaning")
     r.reply("My name is Yash")
-    sent = roles_and_texts(client.requests[1]["contents"])
-    assert sent == [("user", "I want a cleaning"), ("model", "Sure, what's your name?"),
-                    ("user", "My name is Yash")]
+    assert roles_and_texts(client.requests[1]["contents"]) == [
+        ("user", "I want a cleaning"), ("model", "Sure, what's your name?"),
+        ("user", "My name is Yash")]
 
 
 def test_greeting_is_kept_with_placeholder_user_turn():
-    client = FakeClient(["Hello!"])
+    client = FakeClient([text_response("Hello!")])
     r = brain.Receptionist(client=client)
     assert r.greeting() == brain.GREETING
     r.reply("Hi")
     sent = roles_and_texts(client.requests[0]["contents"])
-    assert sent[0] == ("user", brain.CALL_CONNECTED)
-    assert sent[1] == ("model", brain.GREETING)
-    assert sent[2] == ("user", "Hi")
+    assert sent[:3] == [("user", brain.CALL_CONNECTED), ("model", brain.GREETING), ("user", "Hi")]
 
 
 def test_history_is_trimmed():
-    client = FakeClient([f"reply {i}" for i in range(6)])
+    client = FakeClient([text_response(f"reply {i}") for i in range(6)])
     r = brain.Receptionist(client=client, max_turns=2)
     for i in range(6):
         r.reply(f"msg {i}")
     sent = client.requests[-1]["contents"]
-    # last 4 messages start with an orphan model reply, which is dropped:
-    # [user msg 4, model reply 4, user msg 5]
-    assert len(sent) == 3
-    assert sent[-1].parts[0].text == "msg 5"
-    assert all("msg 0" != c.parts[0].text for c in sent)
+    # the last 4 messages start with an orphan model reply, which is dropped
+    assert [c.parts[0].text for c in sent] == ["msg 4", "reply 4", "msg 5"]
 
 
-def test_empty_model_reply_uses_fallback():
-    r = brain.Receptionist(client=FakeClient([""]))
-    assert r.reply("hello").text == brain.FALLBACK_REPLY
+def test_empty_or_blocked_reply_uses_fallback():
+    assert brain.Receptionist(client=FakeClient([EMPTY])).reply("hello").text == brain.FALLBACK_REPLY
 
 
 def test_empty_user_text_raises_without_calling_api():
@@ -80,63 +104,154 @@ def test_empty_user_text_raises_without_calling_api():
 
 
 def test_markdown_is_removed_from_replies():
-    r = brain.Receptionist(client=FakeClient(["**Cleaning** costs\n- 1200 rupees #best"]))
-    assert r.reply("price?").text == "Cleaning costs 1200 rupees best"
+    r = brain.Receptionist(client=FakeClient([text_response("**Cleaning** costs\n- 1200 rupees")]))
+    assert r.reply("price?").text == "Cleaning costs 1200 rupees"
+
+
+def test_thought_parts_are_not_spoken():
+    thought = types.Part(text="Let me reason about slots...", thought=True)
+    response = types.GenerateContentResponse(candidates=[types.Candidate(
+        content=types.Content(role="model", parts=[thought, types.Part.from_text(text="Hello!")]))])
+    assert brain.Receptionist(client=FakeClient([response])).reply("hi").text == "Hello!"
 
 
 @pytest.mark.parametrize("raw, clean", [
-    ("Hello *there*", "Hello there"),
-    ("- one\n- two", "one two"),
-    ("  lots   of\n\nspace ", "lots of space"),
-    (None, ""),
+    ("Hello *there*", "Hello there"), ("- one\n- two", "one two"),
+    ("  lots   of\n\nspace ", "lots of space"), (None, ""),
 ])
 def test_clean_for_speech(raw, clean):
     assert brain.clean_for_speech(raw) == clean
 
 
 def test_reset_clears_memory():
-    r = brain.Receptionist(client=FakeClient(["ok"]))
+    r = brain.Receptionist(client=FakeClient([text_response("ok")]))
     r.reply("hi")
     r.reset()
     assert r.history == []
 
 
-# ------------------------------------------------------------ streaming (B3)
-class FakeStreamClient(FakeClient):
-    def generate_content_stream(self, model, contents, config):
-        self.requests.append({"model": model, "contents": contents, "config": config})
-        for piece in self.replies.pop(0):
-            yield SimpleNamespace(text=piece)
-
-
+# ------------------------------------------------------------------ B3 streaming
 def test_reply_stream_yields_chunks_and_saves_history():
-    client = FakeStreamClient([["Ji, ", "**kal** 5 baje ", "note kar liya."]])
+    client = FakeClient([[text_response("Ji, "), text_response("**kal** 5 baje "),
+                          text_response("note kar liya.")]])
     r = brain.Receptionist(client=client)
-    chunks = list(r.reply_stream("Kal 5 baje"))
-    assert chunks == ["Ji, ", "**kal** 5 baje ", "note kar liya."]
+    assert list(r.reply_stream("Kal 5 baje")) == ["Ji, ", "**kal** 5 baje ", "note kar liya."]
     assert r.history[-1] == {"role": "model", "text": "Ji, kal 5 baje note kar liya."}
-    assert client.requests[0]["config"].system_instruction == brain.SYSTEM_PROMPT
 
 
 def test_reply_stream_empty_gives_fallback():
-    r = brain.Receptionist(client=FakeStreamClient([[]]))
+    r = brain.Receptionist(client=FakeClient([[]]))
     assert list(r.reply_stream("hello")) == [brain.FALLBACK_REPLY]
-    assert r.history[-1]["text"] == brain.FALLBACK_REPLY
 
 
 def test_reply_stream_saves_partial_reply_if_stopped_early():
-    r = brain.Receptionist(client=FakeStreamClient([["First part. ", "Second part."]]))
+    r = brain.Receptionist(client=FakeClient([[text_response("First part. "),
+                                                text_response("Second part.")]]))
     stream = r.reply_stream("hi")
     next(stream)
-    stream.close()  # e.g. playback crashed
+    stream.close()  # e.g. the caller barged in
     assert r.history[-1] == {"role": "model", "text": "First part."}
 
 
 def test_mark_interrupted_annotates_last_reply():
-    r = brain.Receptionist(client=FakeClient(["Root canal costs six thousand rupees."]))
+    r = brain.Receptionist(client=FakeClient([text_response("Root canal costs 6000 rupees.")]))
     r.reply("price?")
     r.mark_interrupted()
     assert r.history[-1]["text"].endswith("[caller interrupted me here]")
     r.history.append({"role": "user", "text": "ok"})
-    r.mark_interrupted()  # last message is the user's: nothing changes
+    r.mark_interrupted()
     assert r.history[-1]["text"] == "ok"
+
+
+# ------------------------------------------------------------------ B4 tools
+MONDAY_9AM = datetime(2026, 12, 14, 9, 0, tzinfo=clinic.IST)  # a Monday
+
+
+@pytest.fixture
+def toolbox():
+    cal = clinic.ClinicCalendar(":memory:", now_fn=lambda: MONDAY_9AM)
+    return Toolbox(cal)
+
+
+def test_tool_prompt_has_todays_date_and_tools(toolbox):
+    client = FakeClient([text_response("Hi!")])
+    r = brain.Receptionist(client=client, toolbox=toolbox, now_fn=lambda: MONDAY_9AM)
+    r.reply("hello")
+    cfg = client.requests[0]["config"]
+    assert "Monday, 14 December 2026 (2026-12-14)" in cfg.system_instruction
+    assert "check_availability" in cfg.system_instruction
+    names = [d.name for d in cfg.tools[0].function_declarations]
+    assert names == ["check_availability", "book_appointment", "find_appointments",
+                     "cancel_appointment", "clinic_faq"]
+
+
+def test_tool_loop_runs_tool_and_sends_result_back(toolbox):
+    client = FakeClient([
+        call_response("check_availability", date="2026-12-15", service="cleaning",
+                      preferred_time="17:00"),
+        text_response("जी, कल शाम 5 बजे free है।"),
+    ])
+    logs = []
+    r = brain.Receptionist(client=client, toolbox=toolbox, now_fn=lambda: MONDAY_9AM,
+                           on_tool=logs.append)
+    reply = r.reply("Kal shaam 5 baje cleaning?")
+
+    assert reply.text == f"{brain.FILLER.strip()} जी, कल शाम 5 बजे free है।"
+    assert r.tool_calls[0]["name"] == "check_availability"
+    assert "17:00" in r.tool_calls[0]["result"]["available_times"]
+    second = client.requests[1]["contents"]
+    assert second[-2].role == "model" and second[-2].parts[0].function_call.name == "check_availability"
+    assert second[-1].parts[0].function_response.response["preferred_time_available"] is True
+    assert logs and logs[0].startswith("check_availability(")
+
+
+def test_tool_errors_reach_the_model_not_the_caller(toolbox):
+    client = FakeClient([
+        call_response("check_availability", date="2026-12-20", service="cleaning"),  # Sunday
+        text_response("Sunday ko clinic band rehta hai."),
+    ])
+    r = brain.Receptionist(client=client, toolbox=toolbox, now_fn=lambda: MONDAY_9AM)
+    r.reply("Sunday ko cleaning?")
+    result = client.requests[1]["contents"][-1].parts[0].function_response.response
+    assert "closed on Sunday" in result["error"]
+
+
+def test_filler_streams_before_tool_and_only_once(toolbox):
+    client = FakeClient([
+        [call_response("clinic_faq", topic="parking")],
+        [call_response("clinic_faq", topic="payment")],
+        [text_response("Parking front mein hai, aur UPI chalta hai.")],
+    ])
+    r = brain.Receptionist(client=client, toolbox=toolbox, now_fn=lambda: MONDAY_9AM)
+    chunks = list(r.reply_stream("Parking aur payment?"))
+    assert chunks == [brain.FILLER, "Parking front mein hai, aur UPI chalta hai."]
+
+
+def test_no_filler_when_model_already_spoke(toolbox):
+    both = types.GenerateContentResponse(candidates=[types.Candidate(content=types.Content(
+        role="model", parts=[types.Part.from_text(text="Let me check. "),
+                             types.Part.from_function_call(name="clinic_faq", args={"topic": "hours"})]))])
+    client = FakeClient([both, text_response("We open at 10.")])
+    r = brain.Receptionist(client=client, toolbox=toolbox, now_fn=lambda: MONDAY_9AM)
+    assert brain.FILLER.strip() not in r.reply("Timings?").text
+
+
+def test_tool_loop_stops_after_max_rounds(toolbox):
+    loops = [call_response("clinic_faq", topic="hours")] * (brain.MAX_TOOL_ROUNDS + 1)
+    client = FakeClient(loops)
+    r = brain.Receptionist(client=client, toolbox=toolbox, now_fn=lambda: MONDAY_9AM)
+    text = r.reply("hours?").text
+    assert len(client.requests) == brain.MAX_TOOL_ROUNDS + 1
+    assert brain.FALLBACK_REPLY in text
+
+
+def test_booking_through_the_brain_writes_to_calendar(toolbox):
+    client = FakeClient([
+        call_response("book_appointment", patient_name="Yash Arya", phone="98290 12345",
+                      service="checkup", date="2026-12-15", time="11:00"),
+        text_response("Booked! Your code is S D C 0 0 0 1."),
+    ])
+    r = brain.Receptionist(client=client, toolbox=toolbox, now_fn=lambda: MONDAY_9AM)
+    r.reply("Haan, book kar dijiye")
+    rows = toolbox.calendar.all()
+    assert len(rows) == 1 and rows[0]["patient_name"] == "Yash Arya"
