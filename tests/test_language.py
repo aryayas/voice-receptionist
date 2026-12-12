@@ -90,3 +90,14 @@ def test_cer_is_gentler_than_wer_for_small_slips():
 def test_vocab_prompt_uses_our_convention():
     assert "appointment" in lang.VOCAB_PROMPT and "कल" in lang.VOCAB_PROMPT
     assert lang.normalize_transcript(lang.VOCAB_PROMPT) == lang.VOCAB_PROMPT
+
+
+def test_vocab_prompt_for_language():
+    assert lang.vocab_prompt_for("en") == lang.VOCAB_PROMPT_EN
+    assert lang.vocab_prompt_for("hi") == lang.VOCAB_PROMPT
+    assert lang.vocab_prompt_for(None) == lang.VOCAB_PROMPT
+    assert lang.detect_language(lang.VOCAB_PROMPT_EN) == "en"
+
+
+def test_new_root_canal_variant():
+    assert lang.normalize_transcript("रूड केनाल का total") == "root canal का total"

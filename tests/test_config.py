@@ -37,3 +37,10 @@ def test_ensure_dirs_creates_folders():
     config.ensure_dirs()
     assert config.SAMPLES_DIR.is_dir()
     assert config.OUTPUTS_DIR.is_dir()
+
+
+def test_gemini_http_options_have_timeout_and_retries():
+    opts = config.gemini_http_options()
+    assert opts.timeout == config.GEMINI_TIMEOUT_MS
+    assert opts.retry_options.attempts == config.GEMINI_RETRY_ATTEMPTS
+    assert 503 in opts.retry_options.http_status_codes

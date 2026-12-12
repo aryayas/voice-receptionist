@@ -19,7 +19,9 @@ import numpy as np
 
 from voice import audio as audio_utils
 from voice import config
-from voice.language import VOCAB_PROMPT, normalize_transcript
+from voice.language import VOCAB_PROMPT, normalize_transcript, vocab_prompt_for
+
+AUTO = "auto"  # pick the vocabulary prompt from the caller's language
 
 
 @dataclass
@@ -54,14 +56,21 @@ class WhisperSTT:
 
     def __init__(self, model_size: str = config.WHISPER_MODEL,
                  compute_type: str = config.WHISPER_COMPUTE_TYPE, model=None,
-                 initial_prompt: str | None = VOCAB_PROMPT, normalize: bool = True):
+                 initial_prompt: str | None = AUTO, normalize: bool = True):
         self.model_size = model_size
         self.compute_type = compute_type
         self._model = model  # tests pass a fake model here
         # A sample of how callers talk. Whisper treats it as "what was said
         # before", so it copies the words and the script style.
+        # AUTO = Hindi example for Hindi/Hinglish callers, English example for
+        # English callers. A string = always that prompt. None = no prompt.
         self.initial_prompt = initial_prompt
         self.normalize = normalize
+
+    def prompt_for(self, language: str | None) -> str | None:
+        if self.initial_prompt == AUTO:
+            return vocab_prompt_for(language)
+        return self.initial_prompt
 
     @property
     def model(self):
@@ -82,7 +91,7 @@ class WhisperSTT:
             language=language,   # None = auto-detect
             beam_size=5,
             vad_filter=True,     # skip silent parts -> fewer made-up words
-            initial_prompt=self.initial_prompt,
+            initial_prompt=self.prompt_for(language),
         )
         # segments is a generator: transcription actually happens while we loop
         raw = " ".join(seg.text.strip() for seg in segments).strip()
@@ -136,7 +145,8 @@ class GeminiSTT:
         if self._client is None:
             from google import genai
 
-            self._client = genai.Client(api_key=config.get_gemini_key())
+            self._client = genai.Client(api_key=config.get_gemini_key(),
+                                        http_options=config.gemini_http_options())
         return self._client
 
     def transcribe(self, audio: np.ndarray, language: str | None = None) -> Transcript:
@@ -191,11 +201,44 @@ def parse_gemini_json(raw: str | None) -> dict:
 
 
 # ---------------------------------------------------------------------- factory
-ENGINES = {"whisper": WhisperSTT, "gemini": GeminiSTT}
+# -------------------------------------------------------------------- fallback
+class FallbackSTT:
+    """Try the primary engine; if it FAILS, use the backup instead.
+
+    B5 eval: Gemini was the most accurate on Hindi but returned 503 "high
+    demand" on 2 of 10 calls. On a live phone call, a slightly worse answer
+    from local Whisper is far better than no answer.
+    """
+
+    def __init__(self, primary=None, backup=None, on_fallback=None):
+        self.primary = primary or GeminiSTT()
+        self.backup = backup or WhisperSTT()
+        self.on_fallback = on_fallback or (lambda message: None)
+        self.name = f"{self.primary.name}+{self.backup.name}"
+        self.fallbacks = 0
+
+    @property
+    def model(self):
+        return self.backup.model  # lets MicInput.warm_up() preload Whisper
+
+    def transcribe(self, audio: np.ndarray, language: str | None = None) -> Transcript:
+        try:
+            return self.primary.transcribe(audio, language=None)  # Gemini picks its own
+        except EmptyAudioError:
+            raise  # silence is silence for every engine: don't retry
+        except Exception as e:
+            self.fallbacks += 1
+            self.on_fallback(f"{self.primary.name} failed ({type(e).__name__}), using {self.backup.name}")
+            t = self.backup.transcribe(audio, language=language)
+            t.engine += " (fallback)"
+            return t
+
+
+ENGINES = {"whisper": WhisperSTT, "gemini": GeminiSTT, "fallback": FallbackSTT}
 
 
 def get_engine(name: str):
-    """Create an engine by name: 'whisper' or 'gemini'."""
+    """Create an engine by name: 'whisper', 'gemini' or 'fallback' (Gemini, then Whisper)."""
     try:
         return ENGINES[name]()
     except KeyError:

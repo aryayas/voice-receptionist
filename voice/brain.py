@@ -83,6 +83,26 @@ CALL_CONNECTED = "(The phone call has connected.)"
 FALLBACK_REPLY = "Sorry, मुझे ठीक से समझ नहीं आया। क्या आप फिर से बोल सकते हैं?"
 # Said while a tool runs, so the caller doesn't hear dead air
 FILLER = "एक second, मैं check करती हूँ। "
+# Said if Gemini fails (timeout, 503 high demand...), instead of dropping the call
+TECH_ISSUE_REPLY = "Sorry, मेरे system में थोड़ी दिक्कत आ रही है। क्या आप एक बार फिर से बोल सकते हैं?"
+
+
+def _network_errors() -> tuple:
+    """Exception types that mean 'Gemini or the network failed', not 'our code is wrong'."""
+    from google.genai import errors
+    found = [errors.APIError, TimeoutError, ConnectionError]  # ConnectionError covers resets
+    # Whichever HTTP library this google-genai version uses, if it's installed
+    for module, name in [("httpx2", "HTTPError"), ("httpx", "HTTPError"),
+                         ("requests", "RequestException"),
+                         ("aiohttp", "ClientError")]:
+        try:
+            found.append(getattr(__import__(module), name))
+        except (ImportError, AttributeError):
+            pass
+    return tuple(found)
+
+
+NETWORK_ERRORS = _network_errors()
 
 
 def clean_for_speech(text: str) -> str:
@@ -109,7 +129,8 @@ class Receptionist:
     def __init__(self, model: str = config.GEMINI_MODEL, client=None,
                  system_prompt: str | None = None, max_turns: int = 10,
                  toolbox=None, now_fn: Callable | None = None,
-                 on_tool: Callable[[str], None] | None = None, filler: str | None = FILLER):
+                 on_tool: Callable[[str], None] | None = None, filler: str | None = FILLER,
+                 on_error: Callable[[str], None] | None = None):
         self.model_name = model
         self._fixed_prompt = system_prompt
         self.max_turns = max_turns           # 1 turn = caller message + our reply
@@ -117,6 +138,8 @@ class Receptionist:
         self.toolbox = toolbox               # None = no tools (B2/B3 behaviour)
         self.now_fn = now_fn
         self.on_tool = on_tool or (lambda line: None)
+        self.on_error = on_error or (lambda line: None)
+        self.errors: list[str] = []
         self.filler = filler
         self.tool_calls: list[dict] = []     # everything the model asked us to run
         self.caller_language = "unknown"     # set by the agent each turn (B5)
@@ -126,7 +149,8 @@ class Receptionist:
     def client(self):
         if self._client is None:
             from google import genai
-            self._client = genai.Client(api_key=config.get_gemini_key())
+            self._client = genai.Client(api_key=config.get_gemini_key(),
+                                        http_options=config.gemini_http_options())
         return self._client
 
     def set_caller_language(self, language: str) -> None:
@@ -205,6 +229,7 @@ class Receptionist:
         """Yield spoken text. Runs tools in between whenever Gemini asks for them."""
         from google.genai import types
 
+        client = self.client               # a missing API key should fail loudly, here
         contents = self.build_contents()   # history + this turn's tool exchanges
         config_ = self._config()
         spoken: list[str] = []
@@ -212,22 +237,34 @@ class Receptionist:
         try:
             for _ in range(MAX_TOOL_ROUNDS + 1):
                 if stream:
-                    responses = self.client.models.generate_content_stream(
+                    responses = client.models.generate_content_stream(
                         model=self.model_name, contents=contents, config=config_)
                 else:
-                    responses = [self.client.models.generate_content(
-                        model=self.model_name, contents=contents, config=config_)]
+                    # A list-of-one, created lazily so errors land in the try below
+                    responses = (client.models.generate_content(
+                        model=self.model_name, contents=contents, config=config_) for _ in [0])
 
                 model_parts, calls, text_this_round = [], [], False
-                for response in responses:
-                    for part in response_parts(response):
-                        model_parts.append(part)  # keep everything, incl. thought signatures
-                        if getattr(part, "function_call", None):
-                            calls.append(part.function_call)
-                        elif getattr(part, "text", None) and not getattr(part, "thought", False):
-                            text_this_round = True
-                            spoken.append(part.text)
-                            yield part.text
+                try:
+                    for response in responses:
+                        for part in response_parts(response):
+                            model_parts.append(part)  # keep everything, incl. thought signatures
+                            if getattr(part, "function_call", None):
+                                calls.append(part.function_call)
+                            elif getattr(part, "text", None) and not getattr(part, "thought", False):
+                                text_this_round = True
+                                spoken.append(part.text)
+                                yield part.text
+                except NETWORK_ERRORS as e:
+                    # Network/API failure (timeout, 503...). Keep the call alive.
+                    # Bugs in OUR code (TypeError etc.) are not caught: they must surface.
+                    message = f"{type(e).__name__}: {str(e)[:120]}"
+                    self.errors.append(message)
+                    self.on_error(message)
+                    if not text_this_round:
+                        spoken.append(TECH_ISSUE_REPLY)
+                        yield TECH_ISSUE_REPLY
+                    return
 
                 if not calls or self.toolbox is None:
                     break

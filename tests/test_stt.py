@@ -141,3 +141,65 @@ def test_gemini_prompt_has_style_example_and_output_is_normalized():
     assert "Example of the style" in prompt and "Latin script" in prompt
     assert t.text == "root canal का time"
     assert t.raw_text == "रूट कैनाल का टाइम"
+
+
+# ---------------------------------------------------------------- B5.1 fixes
+def test_whisper_auto_prompt_matches_language():
+    model = FakeWhisperModel(texts=[" ok "])
+    w = stt.WhisperSTT(model=model)
+    w.transcribe(speech_like(), language="en")
+    w.transcribe(speech_like(), language="hi")
+    w.transcribe(speech_like(), language=None)
+    prompts = [c["initial_prompt"] for c in model.calls]
+    assert prompts[0].startswith("Hello") and "Dental Clinic" in prompts[0]   # English example
+    assert "नमस्ते" in prompts[1] and prompts[2] == prompts[1]                # Hindi example
+
+
+def test_whisper_fixed_prompt_overrides_auto():
+    model = FakeWhisperModel(texts=[" ok "])
+    stt.WhisperSTT(model=model, initial_prompt="custom").transcribe(speech_like(), language="en")
+    assert model.calls[0]["initial_prompt"] == "custom"
+
+
+class ExplodingSTT:
+    name = "gemini"
+
+    def __init__(self, error):
+        self.error = error
+        self.calls = 0
+
+    def transcribe(self, audio, language=None):
+        self.calls += 1
+        raise self.error
+
+
+def test_fallback_uses_backup_when_primary_fails():
+    messages = []
+    backup = stt.WhisperSTT(model=FakeWhisperModel(texts=[" कल आना है "]))
+    f = stt.FallbackSTT(primary=ExplodingSTT(RuntimeError("503 UNAVAILABLE")), backup=backup,
+                        on_fallback=messages.append)
+    t = f.transcribe(speech_like(), language="hi")
+    assert t.text == "कल आना है" and t.engine.endswith("(fallback)")
+    assert f.fallbacks == 1 and "gemini failed (RuntimeError)" in messages[0]
+    assert f.name == "gemini+whisper"
+
+
+def test_fallback_prefers_primary_when_it_works():
+    primary = stt.GeminiSTT(client=FakeGeminiClient('{"language": "hi", "text": "नमस्ते"}'))
+    backup_model = FakeWhisperModel()
+    f = stt.FallbackSTT(primary=primary, backup=stt.WhisperSTT(model=backup_model))
+    assert f.transcribe(speech_like()).text == "नमस्ते"
+    assert backup_model.calls == [] and f.fallbacks == 0
+
+
+def test_fallback_does_not_retry_silence():
+    primary = ExplodingSTT(stt.EmptyAudioError("silent"))
+    backup_model = FakeWhisperModel()
+    f = stt.FallbackSTT(primary=primary, backup=stt.WhisperSTT(model=backup_model))
+    with pytest.raises(stt.EmptyAudioError):
+        f.transcribe(speech_like())
+    assert backup_model.calls == []
+
+
+def test_get_engine_fallback():
+    assert isinstance(stt.get_engine("fallback"), stt.FallbackSTT)

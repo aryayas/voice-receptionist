@@ -8,6 +8,7 @@ Step 2 - score every setup on the same recordings:
     python eval_stt.py run                     # all setups
     python eval_stt.py run --setups whisper    # only the Whisper setups
     python eval_stt.py run --show              # also print every transcript
+    WHISPER_MODEL=small python eval_stt.py run # try another Whisper size
 
 Other:
     python eval_stt.py list                    # sentences + which are recorded
@@ -23,7 +24,7 @@ from voice import audio as audio_utils
 from voice import evaluation as ev
 from voice import listen
 from voice.language import VOCAB_PROMPT
-from voice.stt import GeminiSTT, WhisperSTT
+from voice.stt import FallbackSTT, GeminiSTT, WhisperSTT
 
 
 def load_or_none(item):
@@ -67,7 +68,8 @@ def build_setups(which: str) -> list[ev.EvalConfig]:
         shared = WhisperSTT()          # load the model ONCE, share it between setups
         model = shared.model
         plain = WhisperSTT(model=model, initial_prompt=None, normalize=False)
-        vocab = WhisperSTT(model=model, initial_prompt=VOCAB_PROMPT)
+        vocab = WhisperSTT(model=model, initial_prompt=VOCAB_PROMPT)     # Hindi example for all
+        auto = WhisperSTT(model=model)                                   # example matches language
 
         # B1 behaviour: Whisper guesses the language itself
         setups.append(ev.EvalConfig(
@@ -78,9 +80,15 @@ def build_setups(which: str) -> list[ev.EvalConfig]:
             "whisper + force hi", lambda a, item: plain.transcribe(a, language=force(item)).text))
         setups.append(ev.EvalConfig(
             "whisper + hi + vocab (B5)", lambda a, item: vocab.transcribe(a, language=force(item)).text))
+        setups.append(ev.EvalConfig(
+            "whisper + lang vocab (B5.1)", lambda a, item: auto.transcribe(a, language=force(item)).text))
     if which in ("all", "gemini"):
         gemini = GeminiSTT()
         setups.append(ev.EvalConfig("gemini (B5 prompt)", lambda a, item: gemini.transcribe(a).text))
+    if which == "all":
+        fallback = FallbackSTT(primary=gemini, backup=auto)
+        setups.append(ev.EvalConfig(
+            "gemini -> whisper fallback", lambda a, item: fallback.transcribe(a, language=force(item)).text))
     return setups
 
 

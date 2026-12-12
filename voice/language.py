@@ -38,7 +38,7 @@ LOANWORDS = {
     "check-up": ["चेकअप", "चेक-अप", "चेक अप"],
     "check": ["चेक"],
     "filling": ["फिलिंग"],
-    "root canal": ["रूट कैनाल", "रुट कैनाल", "रूट केनाल"],
+    "root canal": ["रूट कैनाल", "रुट कैनाल", "रूट केनाल", "रूड केनाल", "रूड कैनाल", "रुड केनाल"],
     "extraction": ["एक्सट्रैक्शन"],
     "dental": ["डेंटल", "डेन्टल"],
     "teeth": ["टीथ"],
@@ -83,7 +83,18 @@ VOCAB_PROMPT = (
     "Cleaning, check-up, filling या root canal के लिए slot available है? "
     "मेरा mobile number 98290 12345 है, booking confirm कर दीजिए।"
 )
-HOTWORDS = "appointment cleaning check-up filling root canal extraction slot booking Sharma"
+# For English callers: a Hindi example would bias Whisper toward Hindi
+# (B5 eval: "Hi" came out as "है"), so they get an English example instead.
+VOCAB_PROMPT_EN = (
+    "Hello, I'd like to book an appointment at Sharma Dental Clinic tomorrow at 5 PM. "
+    "Is a slot available for a cleaning, check-up, filling or root canal? "
+    "My mobile number is 98290 12345."
+)
+
+
+def vocab_prompt_for(language: str | None) -> str:
+    """Pick the vocabulary example that matches how the caller speaks."""
+    return VOCAB_PROMPT_EN if language == "en" else VOCAB_PROMPT
 
 # ---------------------------------------------------- 3. language detection
 # Very common Hindi words written in Latin letters (Romanized Hindi).

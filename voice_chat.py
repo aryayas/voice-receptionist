@@ -10,6 +10,7 @@ Examples:
     python voice_chat.py                       # mic + Whisper + Edge, streaming
     python voice_chat.py --no-stream           # B2 behaviour, for comparison
     python voice_chat.py --stt gemini          # Gemini transcribes instead
+    python voice_chat.py --stt fallback        # Gemini, with Whisper if Gemini fails
     python voice_chat.py --tts gemini          # Gemini speaks instead
     python voice_chat.py --keyboard            # type, Priya speaks
     python voice_chat.py --keyboard --mute     # pure text chat (watch the text stream in)
@@ -94,13 +95,17 @@ def main() -> int:
         print("NOTE: --barge-in needs the mic, the speaker and streaming. Turning it off.")
         barge_in = False
 
-    ears = KeyboardInput() if args.keyboard else MicInput(stt_module.get_engine(args.stt))
+    stt_engine = None if args.keyboard else stt_module.get_engine(args.stt)
+    if hasattr(stt_engine, "on_fallback"):
+        stt_engine.on_fallback = lambda message: print(f"  [fallback] {message}")
+    ears = KeyboardInput() if args.keyboard else MicInput(stt_engine)
     factory = bargein.make_monitor_factory(factor=args.barge_factor) if barge_in else None
     mouth = (PrintOutput() if args.mute
              else SpeakerOutput(tts_module.get_engine(args.tts), barge_in_factory=factory))
     toolbox = None if args.no_tools else Toolbox(ClinicCalendar())
     on_tool = (lambda line: None) if args.quiet_tools else (lambda line: print(f"  [tool] {line}"))
-    brain = Receptionist(toolbox=toolbox, on_tool=on_tool)
+    brain = Receptionist(toolbox=toolbox, on_tool=on_tool,
+                         on_error=lambda message: print(f"  [error] {message}"))
     agent = VoiceAgent(ears, brain, mouth, stream=not args.no_stream)
 
     print("=" * 60)

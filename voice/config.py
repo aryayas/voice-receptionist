@@ -34,6 +34,24 @@ EDGE_TTS_VOICE = os.getenv("EDGE_TTS_VOICE", "hi-female")
 GEMINI_API_VERSION = os.getenv("GEMINI_API_VERSION", "v1beta")
 
 
+# Gemini network behaviour. On a phone call, a fast failure (then a fallback)
+# beats a 40-second wait. B5 eval saw 503 "high demand" errors and ~47 s waits.
+GEMINI_TIMEOUT_MS = int(os.getenv("GEMINI_TIMEOUT_MS", "10000"))
+GEMINI_RETRY_ATTEMPTS = int(os.getenv("GEMINI_RETRY_ATTEMPTS", "2"))
+
+
+def gemini_http_options():
+    """Timeout + a short retry policy for every Gemini client we create."""
+    from google.genai import types
+    return types.HttpOptions(
+        timeout=GEMINI_TIMEOUT_MS,
+        retry_options=types.HttpRetryOptions(
+            attempts=GEMINI_RETRY_ATTEMPTS, initial_delay=0.5, max_delay=2.0,
+            http_status_codes=[429, 500, 502, 503, 504],
+        ),
+    )
+
+
 class ConfigError(RuntimeError):
     """Raised when a required setting is missing."""
 

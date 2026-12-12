@@ -271,3 +271,54 @@ def test_caller_language_is_added_to_prompt():
 
 def test_prompt_forbids_romanized_hindi():
     assert "Never write Hindi in Latin letters" in brain.SYSTEM_PROMPT
+
+
+# ------------------------------------------------------------------ B5.1 resilience
+from google.genai import errors as genai_errors  # noqa: E402
+
+
+class FailingClient(FakeClient):
+    def __init__(self, error, script=()):
+        super().__init__(script)
+        self.error = error
+
+    def generate_content_stream(self, model, contents, config):
+        self.requests.append({"contents": list(contents)})
+        raise self.error
+        yield  # makes this a generator, like the real one
+
+    def generate_content(self, model, contents, config):
+        self.requests.append({"contents": list(contents)})
+        raise self.error
+
+
+def server_503():
+    return genai_errors.ServerError(503, {"error": {"code": 503, "message": "high demand",
+                                                    "status": "UNAVAILABLE"}})
+
+
+def test_gemini_503_gives_apology_instead_of_crash():
+    seen = []
+    r = brain.Receptionist(client=FailingClient(server_503()), on_error=seen.append)
+    assert list(r.reply_stream("hello")) == [brain.TECH_ISSUE_REPLY]
+    assert r.reply("hello again").text == brain.TECH_ISSUE_REPLY
+    assert len(r.errors) == 2 and "ServerError" in seen[0]
+    assert r.history[-1] == {"role": "model", "text": brain.TECH_ISSUE_REPLY}
+
+
+def test_timeout_is_also_survived():
+    r = brain.Receptionist(client=FailingClient(TimeoutError("read timed out")))
+    assert r.reply("hello").text == brain.TECH_ISSUE_REPLY
+
+
+def test_bugs_in_our_code_are_not_hidden():
+    r = brain.Receptionist(client=FailingClient(TypeError("our bug")))
+    with pytest.raises(TypeError):
+        r.reply("hello")
+
+
+def test_missing_key_still_fails_loudly(monkeypatch):
+    from voice import config
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    with pytest.raises(config.ConfigError):
+        brain.Receptionist().reply("hello")
