@@ -1,8 +1,7 @@
 # AI Voice Receptionist (Hindi + English)
 
-A voice AI receptionist that can listen, understand, and reply in Hindi, English,
-and the Hinglish mix people actually speak. It handles appointment slots, bookings
-and FAQs, and answers a real phone line.
+A voice AI receptionist that listens, understands, and replies in Hindi, English,
+and Hinglish — handles appointment slots, bookings and FAQs over a real phone line.
 
 ## Roadmap
 
@@ -20,31 +19,18 @@ and FAQs, and answers a real phone line.
 
 - **LLM:** Google Gemini (`google-genai`)
 - **Speech-to-text:** faster-whisper (local) and Gemini audio (cloud)
-- **Text-to-speech:** edge-tts (Hindi + Indian English neural voices) and Gemini TTS
+- **Text-to-speech:** edge-tts (Hindi + Indian English voices) and Gemini TTS
 - **Audio I/O:** sounddevice, soundfile, numpy
 
 ## Setup (Windows, Git Bash)
 
-```bash
+~~~bash
 git clone https://github.com/aryayas/voice-receptionist.git
 cd voice-receptionist
 py -3.14 -m venv .venv
 source .venv/Scripts/activate
 pip install -r requirements.txt
-cp .env.example .env        # then paste your GEMINI_API_KEY into .env
-python check_setup.py       # checks Python, packages, mic, speakers, Gemini
-pytest -v
-```
-
-## Project layout
-
-```
-voice-receptionist/
-├── voice/            # the package (all real code lives here)
-│   └── config.py     # settings loaded from .env
-├── tests/            # pytest tests (no hardware or internet needed)
-├── audio/
-│   ├── samples/      # your recordings (git-ignored)
-│   └── outputs/      # generated speech (git-ignored)
-└── check_setup.py    # one-shot environment check
-```
+cp .env.example .env        # then paste your GEMINI_API_KEY
+python check_setup.py
+python -m pytest -v
+~~~
