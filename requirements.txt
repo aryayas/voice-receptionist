@@ -1,0 +1,15 @@
+# --- LLM ---
+google-genai>=3.9          # Gemini API (text now, audio + TTS later)
+python-dotenv>=1.2         # loads .env into environment variables
+
+# --- Audio I/O ---
+numpy>=2.3                 # audio = arrays of numbers
+sounddevice>=0.5           # record from mic / play to speakers (PortAudio)
+soundfile>=0.13            # read/write WAV, FLAC, MP3 files
+
+# --- Speech engines (used from B1 step 2 onwards) ---
+faster-whisper>=1.2        # local speech-to-text (Whisper, CPU-friendly)
+edge-tts>=7.2              # free neural text-to-speech (has Hindi + Indian English voices)
+
+# --- Dev ---
+pytest>=8
