@@ -22,6 +22,17 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 SAMPLE_RATE = int(os.getenv("SAMPLE_RATE", "16000"))
 CHANNELS = int(os.getenv("CHANNELS", "1"))
 
+# Speech-to-text (local Whisper). Sizes: tiny, base, small, medium, large-v3
+WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small")
+WHISPER_COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "int8")  # int8 = fast on CPU
+
+# Text-to-speech
+GEMINI_TTS_MODEL = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts")
+GEMINI_TTS_VOICE = os.getenv("GEMINI_TTS_VOICE", "Kore")
+EDGE_TTS_VOICE = os.getenv("EDGE_TTS_VOICE", "hi-female")
+# The Interactions API (used for Gemini TTS) is served on v1beta
+GEMINI_API_VERSION = os.getenv("GEMINI_API_VERSION", "v1beta")
+
 
 class ConfigError(RuntimeError):
     """Raised when a required setting is missing."""
