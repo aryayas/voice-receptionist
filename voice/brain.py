@@ -8,6 +8,7 @@ the persona. We trim old turns so requests stay small and fast.
 import re
 import time
 from dataclasses import dataclass
+from typing import Iterator
 
 from voice import config
 
@@ -105,24 +106,51 @@ class Receptionist:
             for m in self._trimmed_history()
         ]
 
-    def reply(self, user_text: str) -> Reply:
+    def _config(self):
         from google.genai import types
+        return types.GenerateContentConfig(
+            system_instruction=self.system_prompt,
+            temperature=0.4,          # friendly but consistent
+            max_output_tokens=150,    # short spoken replies
+        )
 
+    def _add_user(self, user_text: str) -> None:
         user_text = (user_text or "").strip()
         if not user_text:
             raise ValueError("Caller said nothing.")
         self.history.append({"role": "user", "text": user_text})
 
+    def reply(self, user_text: str) -> Reply:
+        """Wait for the whole reply, then return it (B2 behaviour)."""
+        self._add_user(user_text)
         start = time.perf_counter()
         response = self.client.models.generate_content(
-            model=self.model_name,
-            contents=self.build_contents(),
-            config=types.GenerateContentConfig(
-                system_instruction=self.system_prompt,
-                temperature=0.4,          # friendly but consistent
-                max_output_tokens=150,    # short spoken replies
-            ),
+            model=self.model_name, contents=self.build_contents(), config=self._config(),
         )
         text = clean_for_speech(getattr(response, "text", "") or "") or FALLBACK_REPLY
         self.history.append({"role": "model", "text": text})
         return Reply(text=text, seconds_taken=time.perf_counter() - start)
+
+    def reply_stream(self, user_text: str) -> Iterator[str]:
+        """Yield the reply in small text chunks AS GEMINI WRITES THEM (B3).
+
+        The full reply is saved to history once the stream finishes.
+        """
+        self._add_user(user_text)
+        stream = self.client.models.generate_content_stream(
+            model=self.model_name, contents=self.build_contents(), config=self._config(),
+        )
+        parts: list[str] = []
+        try:
+            for chunk in stream:
+                text = getattr(chunk, "text", "") or ""
+                if text:
+                    parts.append(text)
+                    yield text
+            if not parts:
+                parts.append(FALLBACK_REPLY)
+                yield FALLBACK_REPLY
+        finally:
+            # Runs even if the caller stops listening early: memory stays consistent
+            full = clean_for_speech("".join(parts)) or FALLBACK_REPLY
+            self.history.append({"role": "model", "text": full})

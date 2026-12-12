@@ -99,3 +99,34 @@ def test_reset_clears_memory():
     r.reply("hi")
     r.reset()
     assert r.history == []
+
+
+# ------------------------------------------------------------ streaming (B3)
+class FakeStreamClient(FakeClient):
+    def generate_content_stream(self, model, contents, config):
+        self.requests.append({"model": model, "contents": contents, "config": config})
+        for piece in self.replies.pop(0):
+            yield SimpleNamespace(text=piece)
+
+
+def test_reply_stream_yields_chunks_and_saves_history():
+    client = FakeStreamClient([["Ji, ", "**kal** 5 baje ", "note kar liya."]])
+    r = brain.Receptionist(client=client)
+    chunks = list(r.reply_stream("Kal 5 baje"))
+    assert chunks == ["Ji, ", "**kal** 5 baje ", "note kar liya."]
+    assert r.history[-1] == {"role": "model", "text": "Ji, kal 5 baje note kar liya."}
+    assert client.requests[0]["config"].system_instruction == brain.SYSTEM_PROMPT
+
+
+def test_reply_stream_empty_gives_fallback():
+    r = brain.Receptionist(client=FakeStreamClient([[]]))
+    assert list(r.reply_stream("hello")) == [brain.FALLBACK_REPLY]
+    assert r.history[-1]["text"] == brain.FALLBACK_REPLY
+
+
+def test_reply_stream_saves_partial_reply_if_stopped_early():
+    r = brain.Receptionist(client=FakeStreamClient([["First part. ", "Second part."]]))
+    stream = r.reply_stream("hi")
+    next(stream)
+    stream.close()  # e.g. playback crashed
+    assert r.history[-1] == {"role": "model", "text": "First part."}

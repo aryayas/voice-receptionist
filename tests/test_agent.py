@@ -154,3 +154,56 @@ def test_speaker_output_picks_voice_for_edge_only():
 
 def test_print_output():
     assert agent.PrintOutput().say("hi") == {"tts": 0.0, "playback": 0.0}
+
+
+# ------------------------------------------------------------ streaming (B3)
+class FakeStreamingBrain(FakeBrain):
+    def reply_stream(self, text):
+        self.received.append(text)
+        yield "Sure. "
+        yield "Noted."
+
+
+class FakeStreamingMouth(FakeMouth):
+    def say_stream(self, chunks):
+        text = "".join(chunks)
+        self.said.append(text)
+        return {"first_token": 0.4, "first_audio": 0.9, "llm_done": 1.2, "total": 3.0,
+                "sentences": 2, "text": text}
+
+
+def test_streaming_turn_uses_first_audio_for_latency():
+    a = agent.VoiceAgent(FakeEars(["book a cleaning"]), FakeStreamingBrain(),
+                         FakeStreamingMouth(), log=lambda *_: None)
+    turn = a.run_turn()
+    assert turn.streamed
+    assert turn.reply_text == "Sure. Noted."
+    assert turn.timings["llm"] == 0.4                     # time to first token
+    assert turn.response_latency == pytest.approx(1.4)    # stt 0.5 + first_audio 0.9
+
+
+def test_no_stream_flag_uses_old_path():
+    a = agent.VoiceAgent(FakeEars(["hi"]), FakeStreamingBrain(), FakeStreamingMouth(),
+                         log=lambda *_: None, stream=False)
+    assert not a.run_turn().streamed
+
+
+def test_falls_back_when_mouth_cannot_stream():
+    a = agent.VoiceAgent(FakeEars(["hi"]), FakeStreamingBrain(), FakeMouth(), log=lambda *_: None)
+    assert not a.can_stream
+
+
+def test_print_output_streams_text():
+    written = []
+    result = agent.PrintOutput(write=written.append).say_stream(iter(["Hel", "lo"]))
+    assert "".join(written) == "  Priya: Hello\n"
+    assert result["text"] == "Hello"
+    assert result["first_audio"] == result["first_token"]
+
+
+def test_speaker_output_streams_with_one_voice():
+    edge = FakeTTS("edge")
+    result = agent.SpeakerOutput(edge, play=False, log=lambda *_: None).say_stream(
+        iter(["नमस्ते, आपका स्वागत है। ", "Your appointment is noted."]))
+    assert edge.voices == ["hi-female", "hi-female"]
+    assert result["sentences"] == 2

@@ -8,14 +8,19 @@ The agent doesn't care HOW it hears or speaks. It talks to two small
 
 Swapping mic<->keyboard or speaker<->print needs no change to the agent.
 This makes it testable with fakes, and B6 will plug in a PHONE as the port.
+
+B3 adds streaming: output.say_stream(chunks) starts speaking the first
+sentence while the LLM is still writing the rest.
 """
 
 import re
 import time
 from dataclasses import dataclass, field
+from typing import Iterable
 
 from voice import audio as audio_utils
 from voice import listen
+from voice.streaming import SpeechPipeline
 from voice.stt import EmptyAudioError
 
 END_PHRASES = ["bye", "goodbye", "exit", "quit", "alvida", "अलविदा", "बाय", "band karo", "बंद करो"]
@@ -86,24 +91,57 @@ class KeyboardInput:
 class SpeakerOutput:
     """Real mouth: synthesize, then play."""
 
-    def __init__(self, tts, play: bool = True):
+    def __init__(self, tts, play: bool = True, log=print):
         self.tts = tts
         self.play = play
+        self.log = log
+
+    def _voice_for(self, text: str) -> str | None:
+        return pick_edge_voice(text) if self.tts.name == "edge" else None
+
+    def _play(self, audio, sample_rate):
+        if self.play:
+            audio_utils.play(audio, sample_rate=sample_rate)
 
     def say(self, text: str) -> dict:
-        voice = pick_edge_voice(text) if self.tts.name == "edge" else None
-        speech = self.tts.synthesize(text, voice=voice)
+        speech = self.tts.synthesize(text, voice=self._voice_for(text))
         t0 = time.perf_counter()
-        if self.play:
-            audio_utils.play(speech.audio, sample_rate=speech.sample_rate)
+        self._play(speech.audio, speech.sample_rate)
         return {"tts": speech.seconds_taken, "playback": time.perf_counter() - t0}
+
+    def say_stream(self, chunks: Iterable[str]) -> dict:
+        pipeline = SpeechPipeline(
+            self.tts, play_fn=self._play, voice_fn=self._voice_for,
+            on_sentence=lambda sentence: self.log(f"  Priya: {sentence}"),
+        )
+        return pipeline.speak(chunks)
 
 
 class PrintOutput:
     """Mute mode: just print the reply."""
 
+    def __init__(self, write=None):
+        self.write = write or (lambda text: print(text, end="", flush=True))
+
     def say(self, text: str) -> dict:
         return {"tts": 0.0, "playback": 0.0}
+
+    def say_stream(self, chunks: Iterable[str]) -> dict:
+        """Print text as it arrives (like a typing effect)."""
+        start = time.perf_counter()
+        marks: dict = {}
+        parts: list[str] = []
+        self.write("  Priya: ")
+        for chunk in chunks:
+            if chunk:
+                marks.setdefault("first_token", time.perf_counter() - start)
+                parts.append(chunk)
+                self.write(chunk)
+        self.write("\n")
+        done = time.perf_counter() - start
+        first = marks.get("first_token", done)
+        return {"first_token": first, "first_audio": first, "llm_done": done,
+                "total": done, "text": "".join(parts).strip()}
 
 
 # ------------------------------------------------------------------- agent
@@ -113,20 +151,29 @@ class Turn:
     reply_text: str
     timings: dict
     ended: bool = False
+    streamed: bool = False
 
     @property
     def response_latency(self) -> float:
-        """Time from 'caller stopped talking' to 'audio is ready to play'."""
+        """Silence the caller hears: from 'caller stopped talking' to 'Priya starts'."""
+        if "first_audio" in self.timings:  # streaming: only the first sentence matters
+            return self.timings.get("stt", 0.0) + self.timings["first_audio"]
         return sum(self.timings.get(k, 0.0) for k in ("stt", "llm", "tts"))
 
 
 class VoiceAgent:
-    def __init__(self, ears, brain, mouth, log=print):
+    def __init__(self, ears, brain, mouth, log=print, stream: bool = True):
         self.ears = ears
         self.brain = brain
         self.mouth = mouth
         self.log = log
+        self.stream = stream
         self.turns: list[Turn] = []
+
+    @property
+    def can_stream(self) -> bool:
+        return (self.stream and hasattr(self.brain, "reply_stream")
+                and hasattr(self.mouth, "say_stream"))
 
     def greet(self) -> str:
         text = self.brain.greeting()
@@ -144,6 +191,11 @@ class VoiceAgent:
             self.log(f"  Priya: {GOODBYE}")
             timings = {**heard.timings, "llm": 0.0, **self.mouth.say(GOODBYE)}
             turn = Turn(heard.text, GOODBYE, timings, ended=True)
+        elif self.can_stream:
+            result = self.mouth.say_stream(self.brain.reply_stream(heard.text))
+            timings = {**heard.timings, "llm": result.get("first_token", 0.0),
+                       **{k: v for k, v in result.items() if k != "text"}}
+            turn = Turn(heard.text, result.get("text", ""), timings, streamed=True)
         else:
             reply = self.brain.reply(heard.text)
             self.log(f"  Priya: {reply.text}")
