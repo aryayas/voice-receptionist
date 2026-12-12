@@ -4,6 +4,7 @@ B3: replies are STREAMED by default - Priya starts speaking her first sentence
 while Gemini is still writing the rest. Use --no-stream to compare with B2.
 --barge-in lets you interrupt her mid-sentence (use headphones for best results).
 B4: Priya uses tools to check real slots and book appointments (data/clinic.db).
+B5: tracks the caller's language (Hindi / English / Hinglish) and adapts to it.
 
 Examples:
     python voice_chat.py                       # mic + Whisper + Edge, streaming
@@ -43,6 +44,7 @@ def print_turn_timing(turn) -> None:
         line = "  ".join(f"{k}={t.get(k, 0):.2f}s" for k in ["listen", "stt", "llm", "tts", "playback"])
     if turn.interrupted:
         line += "  INTERRUPTED"
+    line += f"  lang={turn.language}"
     print(f"  [timing] {line}")
     print(f"  [wait]   caller waited {turn.response_latency:.2f}s in silence\n")
 

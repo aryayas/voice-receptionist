@@ -19,6 +19,10 @@ models/
 # Clinic database (real patient data stays local)
 data/
 
+# Evaluation recordings (your voice) and results
+eval/audio/
+eval/results/
+
 # Editors / OS
 .vscode/
 .DS_Store

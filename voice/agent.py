@@ -14,6 +14,9 @@ sentence while the LLM is still writing the rest.
 
 B3 part 2 adds barge-in: if the caller talks over Priya, she stops, and
 what the caller said becomes the next turn.
+
+B5 adds a LanguageTracker: after each turn the agent tells the ears which
+language to expect (Whisper) and the brain which language to reply in.
 """
 
 import re
@@ -24,12 +27,13 @@ from typing import Iterable
 
 from voice import audio as audio_utils
 from voice import listen
+from voice.language import LanguageTracker
 from voice.streaming import SpeechPipeline
 from voice.stt import EmptyAudioError
 
 END_PHRASES = ["bye", "goodbye", "exit", "quit", "alvida", "अलविदा", "बाय", "band karo", "बंद करो"]
 GOODBYE = "धन्यवाद! आपका दिन शुभ हो। Bye!"
-DEVANAGARI = re.compile(r"[ऀ-ॿ]")
+DEVANAGARI = re.compile(r"[\u0900-\u097F]")
 
 
 def wants_to_end(text: str) -> bool:
@@ -57,6 +61,11 @@ class MicInput:
         self.stt = stt
         self.record_fn = record_fn
         self._pending = None  # audio already captured by barge-in
+        self.language: str | None = None  # None = let Whisper auto-detect
+
+    def set_language(self, language: str | None) -> None:
+        """Called by the agent once it knows how the caller speaks (B5)."""
+        self.language = language
 
     def use_audio(self, audio) -> None:
         """Next hear() uses this audio instead of recording (barge-in hand-over)."""
@@ -75,8 +84,10 @@ class MicInput:
         t1 = time.perf_counter()
         if len(audio) == 0:
             return None  # timeout: nobody spoke
+        # Only Whisper gets a forced language. Gemini handles mixing better on its own.
+        language = self.language if getattr(self.stt, "name", "") == "whisper" else None
         try:
-            transcript = self.stt.transcribe(audio)
+            transcript = self.stt.transcribe(audio, language=language)
         except EmptyAudioError:
             return None
         text = transcript.text.strip()
@@ -182,6 +193,7 @@ class Turn:
     ended: bool = False
     streamed: bool = False
     interrupted: bool = False
+    language: str = "unknown"
 
     @property
     def response_latency(self) -> float:
@@ -192,13 +204,24 @@ class Turn:
 
 
 class VoiceAgent:
-    def __init__(self, ears, brain, mouth, log=print, stream: bool = True):
+    def __init__(self, ears, brain, mouth, log=print, stream: bool = True,
+                 tracker: LanguageTracker | None = None):
         self.ears = ears
         self.brain = brain
         self.mouth = mouth
         self.log = log
         self.stream = stream
+        self.tracker = tracker or LanguageTracker()
         self.turns: list[Turn] = []
+
+    def _update_language(self, text: str) -> str:
+        """Learn how the caller speaks, and pass it on to ears and brain."""
+        language = self.tracker.update(text)
+        if hasattr(self.ears, "set_language"):
+            self.ears.set_language(self.tracker.whisper_language)
+        if hasattr(self.brain, "set_caller_language"):
+            self.brain.set_caller_language(language)
+        return language
 
     @property
     def can_stream(self) -> bool:
@@ -216,6 +239,7 @@ class VoiceAgent:
         if heard is None:
             return None
         self.log(f"  Caller: {heard.text}")
+        language = self._update_language(heard.text)
 
         if wants_to_end(heard.text):
             self.log(f"  Priya: {GOODBYE}")
@@ -239,5 +263,6 @@ class VoiceAgent:
             timings = {**heard.timings, "llm": reply.seconds_taken, **self.mouth.say(reply.text)}
             turn = Turn(heard.text, reply.text, timings)
 
+        turn.language = language
         self.turns.append(turn)
         return turn

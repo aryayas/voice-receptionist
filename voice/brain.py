@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Callable, Iterator
 
 from voice import config
+from voice.language import LANGUAGE_NAMES
 from voice.tools import describe_call, today_line
 
 CLINIC_NAME = "Sharma Dental Clinic"
@@ -41,6 +42,8 @@ How to speak:
   Hindi -> Hindi in Devanagari script.
   English -> English.
   Hinglish (mixed) -> mix the same way, Hindi words in Devanagari, English words in Latin script.
+  Never write Hindi in Latin letters (write "कल आइए", not "kal aaiye"): the Hindi voice
+  can't pronounce Romanized Hindi. English words like appointment stay in Latin script.
 - Ask only one question at a time.
 
 Safety:
@@ -116,6 +119,7 @@ class Receptionist:
         self.on_tool = on_tool or (lambda line: None)
         self.filler = filler
         self.tool_calls: list[dict] = []     # everything the model asked us to run
+        self.caller_language = "unknown"     # set by the agent each turn (B5)
         self._client = client                # tests pass a fake here
 
     @property
@@ -125,14 +129,25 @@ class Receptionist:
             self._client = genai.Client(api_key=config.get_gemini_key())
         return self._client
 
+    def set_caller_language(self, language: str) -> None:
+        self.caller_language = language
+
+    def _language_line(self) -> str:
+        name = LANGUAGE_NAMES.get(self.caller_language)
+        if not name:
+            return ""
+        return (f"\nSo far the caller has been speaking {name}. Reply in the same style, "
+                "following the script rules above.\n")
+
     @property
     def system_prompt(self) -> str:
         if self._fixed_prompt is not None:
             return self._fixed_prompt
         if self.toolbox is None:
-            return SYSTEM_PROMPT
+            return SYSTEM_PROMPT + self._language_line()
         now = self.now_fn() if self.now_fn else None
-        return BASE_PROMPT + TOOL_RULES + "\n" + today_line(now) + "\n"
+        return (BASE_PROMPT + TOOL_RULES + "\n" + today_line(now) + "\n"
+                + self._language_line())
 
     def greeting(self) -> str:
         """Fixed greeting: instant, and no LLM call needed."""

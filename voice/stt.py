@@ -5,6 +5,10 @@
 
 Both have the same method:  .transcribe(audio) -> Transcript
 so the rest of the project never cares which one is used.
+
+B5 (code-switching): both engines get a vocabulary hint for clinic words,
+and their output is normalized to our Hinglish convention (Hindi words in
+Devanagari, English words in Latin script). The raw output is kept too.
 """
 
 import json
@@ -15,6 +19,7 @@ import numpy as np
 
 from voice import audio as audio_utils
 from voice import config
+from voice.language import VOCAB_PROMPT, normalize_transcript
 
 
 @dataclass
@@ -24,6 +29,7 @@ class Transcript:
     engine: str          # which engine produced it
     seconds_taken: float # how long transcription took
     audio_seconds: float # how long the audio was
+    raw_text: str = ""   # engine output before normalization (B5)
 
     @property
     def speed_factor(self) -> float:
@@ -47,10 +53,15 @@ class WhisperSTT:
     name = "whisper"
 
     def __init__(self, model_size: str = config.WHISPER_MODEL,
-                 compute_type: str = config.WHISPER_COMPUTE_TYPE, model=None):
+                 compute_type: str = config.WHISPER_COMPUTE_TYPE, model=None,
+                 initial_prompt: str | None = VOCAB_PROMPT, normalize: bool = True):
         self.model_size = model_size
         self.compute_type = compute_type
         self._model = model  # tests pass a fake model here
+        # A sample of how callers talk. Whisper treats it as "what was said
+        # before", so it copies the words and the script style.
+        self.initial_prompt = initial_prompt
+        self.normalize = normalize
 
     @property
     def model(self):
@@ -71,25 +82,31 @@ class WhisperSTT:
             language=language,   # None = auto-detect
             beam_size=5,
             vad_filter=True,     # skip silent parts -> fewer made-up words
+            initial_prompt=self.initial_prompt,
         )
         # segments is a generator: transcription actually happens while we loop
-        text = " ".join(seg.text.strip() for seg in segments).strip()
+        raw = " ".join(seg.text.strip() for seg in segments).strip()
         return Transcript(
-            text=text,
+            text=normalize_transcript(raw) if self.normalize else raw,
             language=info.language,
             engine=f"{self.name}-{self.model_size}",
             seconds_taken=time.perf_counter() - start,
             audio_seconds=audio_utils.duration(audio),
+            raw_text=raw,
         )
 
 
 # ---------------------------------------------------------------------- Gemini
-GEMINI_PROMPT = """Transcribe this audio exactly as spoken.
+GEMINI_PROMPT = f"""Transcribe this phone call to a dental clinic exactly as spoken.
 Rules:
 - Do NOT translate. Keep every word in the language it was spoken.
 - Write Hindi words in Devanagari and English words in Latin script.
 - If the speaker mixes Hindi and English (Hinglish), keep the mix as-is.
+- English words used inside Hindi (appointment, booking, slot, cleaning, root canal,
+  check-up, confirm, cancel, number) stay in Latin script, never Devanagari.
+- Write numbers, times and phone numbers as digits (5 बजे, 98290 12345).
 - If there is no speech, return an empty string for text.
+Example of the style: {VOCAB_PROMPT}
 Return JSON with:
   "language": "hi", "en", or "mixed"
   "text": the transcript"""
@@ -109,9 +126,10 @@ class GeminiSTT:
 
     name = "gemini"
 
-    def __init__(self, model: str = config.GEMINI_MODEL, client=None):
+    def __init__(self, model: str = config.GEMINI_MODEL, client=None, normalize: bool = True):
         self.model_name = model
         self._client = client  # tests pass a fake client here
+        self.normalize = normalize
 
     @property
     def client(self):
@@ -144,12 +162,14 @@ class GeminiSTT:
             ),
         )
         data = parse_gemini_json(response.text)
+        raw = data["text"].strip()
         return Transcript(
-            text=data["text"].strip(),
+            text=normalize_transcript(raw) if self.normalize else raw,
             language=data["language"],
             engine=f"{self.name}-{self.model_name}",
             seconds_taken=time.perf_counter() - start,
             audio_seconds=audio_utils.duration(audio),
+            raw_text=raw,
         )
 
 

@@ -255,3 +255,19 @@ def test_booking_through_the_brain_writes_to_calendar(toolbox):
     r.reply("Haan, book kar dijiye")
     rows = toolbox.calendar.all()
     assert len(rows) == 1 and rows[0]["patient_name"] == "Yash Arya"
+
+
+
+# ------------------------------------------------------------------ B5 language
+def test_caller_language_is_added_to_prompt():
+    client = FakeClient([text_response("जी"), text_response("Sure")])
+    r = brain.Receptionist(client=client)
+    r.reply("hi")
+    assert "caller has been speaking" not in client.requests[0]["config"].system_instruction
+    r.set_caller_language("mixed")
+    r.reply("kal ka slot chahiye")
+    assert "speaking Hinglish" in client.requests[1]["config"].system_instruction
+
+
+def test_prompt_forbids_romanized_hindi():
+    assert "Never write Hindi in Latin letters" in brain.SYSTEM_PROMPT

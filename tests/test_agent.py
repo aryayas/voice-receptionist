@@ -101,8 +101,10 @@ class FakeSTT:
 
     def __init__(self, text="hello", error=None):
         self.text, self.error = text, error
+        self.languages = []
 
-    def transcribe(self, audio):
+    def transcribe(self, audio, language=None):
+        self.languages.append(language)
         if self.error:
             raise self.error
         return Transcript(self.text, "en", "fake", 0.4, 1.0)
@@ -261,3 +263,40 @@ def test_speaker_output_with_monitor_returns_caller_audio():
     result = mouth.say_stream(iter(["This will be interrupted soon. ", "Never said."]))
     assert result["interrupted"] is True
     assert len(result["barge_in_audio"]) == 800
+
+
+
+# ------------------------------------------------------------ language tracking (B5)
+class LanguageAwareBrain(FakeBrain):
+    def __init__(self):
+        super().__init__()
+        self.languages = []
+
+    def set_caller_language(self, language):
+        self.languages.append(language)
+
+
+def test_agent_tracks_language_and_informs_ears_and_brain():
+    stt = FakeSTT("kal shaam 5 baje ka slot chahiye")
+    ears = agent.MicInput(stt, record_fn=lambda: np.ones(1600, np.float32))
+    brain_ = LanguageAwareBrain()
+    a = agent.VoiceAgent(ears, brain_, FakeMouth(), log=lambda *_: None)
+
+    turn = a.run_turn()
+    assert turn.language == "mixed"         # Romanized Hindi + "slot" = Hinglish
+    assert brain_.languages == ["mixed"]
+    assert stt.languages == [None]          # first turn: Whisper auto-detects
+    assert ears.language == "hi"            # Hinglish -> force Whisper to Hindi
+
+    stt.name = "whisper"
+    a.run_turn()
+    assert stt.languages[-1] == "hi"
+
+
+def test_gemini_stt_never_gets_a_forced_language():
+    stt = FakeSTT("hello")
+    stt.name = "gemini"
+    ears = agent.MicInput(stt, record_fn=lambda: np.ones(1600, np.float32))
+    ears.set_language("hi")
+    ears.hear()
+    assert stt.languages == [None]

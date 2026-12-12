@@ -19,12 +19,13 @@ SILENCE = np.zeros(16000, dtype=np.float32)
 
 # ---------------------------------------------------------------- fakes
 class FakeWhisperModel:
-    def __init__(self):
+    def __init__(self, texts=(" Namaste, ", " mera naam Yash hai. ")):
         self.calls = []
+        self.texts = texts
 
     def transcribe(self, audio, **kwargs):
         self.calls.append(kwargs)
-        segments = (SimpleNamespace(text=t) for t in [" Namaste, ", " mera naam Yash hai. "])
+        segments = (SimpleNamespace(text=t) for t in self.texts)
         return segments, SimpleNamespace(language="hi")
 
 
@@ -114,3 +115,29 @@ def test_speed_factor():
     t = stt.Transcript("x", "en", "e", seconds_taken=0.5, audio_seconds=2.0)
     assert t.speed_factor == pytest.approx(4.0)
     assert stt.Transcript("x", "en", "e", 0.0, 2.0).speed_factor == 0.0
+
+
+
+# ---------------------------------------------------------------- B5 code-switching
+def test_whisper_gets_vocab_prompt_and_normalizes():
+    model = FakeWhisperModel(texts=[" मुझे अपॉइंटमेंट चाहिए "])
+    t = stt.WhisperSTT(model=model).transcribe(speech_like(), language="hi")
+    assert "appointment" in model.calls[0]["initial_prompt"]
+    assert t.raw_text == "मुझे अपॉइंटमेंट चाहिए"
+    assert t.text == "मुझे appointment चाहिए"
+
+
+def test_whisper_plain_mode_for_comparison():
+    model = FakeWhisperModel(texts=[" अपॉइंटमेंट "])
+    t = stt.WhisperSTT(model=model, initial_prompt=None, normalize=False).transcribe(speech_like())
+    assert model.calls[0]["initial_prompt"] is None
+    assert t.text == "अपॉइंटमेंट"
+
+
+def test_gemini_prompt_has_style_example_and_output_is_normalized():
+    client = FakeGeminiClient('{"language": "mixed", "text": "रूट कैनाल का टाइम"}')
+    t = stt.GeminiSTT(client=client).transcribe(speech_like())
+    _, prompt = client.last_request["contents"]
+    assert "Example of the style" in prompt and "Latin script" in prompt
+    assert t.text == "root canal का time"
+    assert t.raw_text == "रूट कैनाल का टाइम"
