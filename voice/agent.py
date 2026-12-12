@@ -11,9 +11,13 @@ This makes it testable with fakes, and B6 will plug in a PHONE as the port.
 
 B3 adds streaming: output.say_stream(chunks) starts speaking the first
 sentence while the LLM is still writing the rest.
+
+B3 part 2 adds barge-in: if the caller talks over Priya, she stops, and
+what the caller said becomes the next turn.
 """
 
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Iterable
@@ -52,6 +56,11 @@ class MicInput:
     def __init__(self, stt, record_fn=listen.record_until_silence):
         self.stt = stt
         self.record_fn = record_fn
+        self._pending = None  # audio already captured by barge-in
+
+    def use_audio(self, audio) -> None:
+        """Next hear() uses this audio instead of recording (barge-in hand-over)."""
+        self._pending = audio
 
     def warm_up(self) -> None:
         if getattr(self.stt, "name", "") == "whisper":
@@ -59,7 +68,10 @@ class MicInput:
 
     def hear(self) -> Heard | None:
         t0 = time.perf_counter()
-        audio = self.record_fn()
+        if self._pending is not None:
+            audio, self._pending = self._pending, None
+        else:
+            audio = self.record_fn()
         t1 = time.perf_counter()
         if len(audio) == 0:
             return None  # timeout: nobody spoke
@@ -91,17 +103,21 @@ class KeyboardInput:
 class SpeakerOutput:
     """Real mouth: synthesize, then play."""
 
-    def __init__(self, tts, play: bool = True, log=print):
+    def __init__(self, tts, play: bool = True, log=print, barge_in_factory=None,
+                 play_fn=audio_utils.play_interruptible):
         self.tts = tts
         self.play = play
         self.log = log
+        self.barge_in_factory = barge_in_factory  # None = barge-in off
+        self.play_fn = play_fn
+        self._stop = threading.Event()
 
     def _voice_for(self, text: str) -> str | None:
         return pick_edge_voice(text) if self.tts.name == "edge" else None
 
     def _play(self, audio, sample_rate):
         if self.play:
-            audio_utils.play(audio, sample_rate=sample_rate)
+            self.play_fn(audio, sample_rate=sample_rate, stop_event=self._stop)
 
     def say(self, text: str) -> dict:
         speech = self.tts.synthesize(text, voice=self._voice_for(text))
@@ -110,11 +126,24 @@ class SpeakerOutput:
         return {"tts": speech.seconds_taken, "playback": time.perf_counter() - t0}
 
     def say_stream(self, chunks: Iterable[str]) -> dict:
+        self._stop = threading.Event()
+        monitor = None
+        if self.barge_in_factory is not None:
+            monitor = self.barge_in_factory(on_interrupt=self._stop.set).start()
+
         pipeline = SpeechPipeline(
             self.tts, play_fn=self._play, voice_fn=self._voice_for,
             on_sentence=lambda sentence: self.log(f"  Priya: {sentence}"),
         )
-        return pipeline.speak(chunks)
+        try:
+            result = pipeline.speak(chunks, stop_event=self._stop)
+        finally:
+            caller_audio = monitor.finish() if monitor is not None else None
+
+        if caller_audio is not None:
+            self.log("  (caller interrupted - Priya stopped)")
+            result["barge_in_audio"] = caller_audio
+        return result
 
 
 class PrintOutput:
@@ -152,6 +181,7 @@ class Turn:
     timings: dict
     ended: bool = False
     streamed: bool = False
+    interrupted: bool = False
 
     @property
     def response_latency(self) -> float:
@@ -193,9 +223,16 @@ class VoiceAgent:
             turn = Turn(heard.text, GOODBYE, timings, ended=True)
         elif self.can_stream:
             result = self.mouth.say_stream(self.brain.reply_stream(heard.text))
+            caller_audio = result.pop("barge_in_audio", None)
+            interrupted = result.get("interrupted", False)
+            if interrupted and hasattr(self.brain, "mark_interrupted"):
+                self.brain.mark_interrupted()
+            if caller_audio is not None and hasattr(self.ears, "use_audio"):
+                self.ears.use_audio(caller_audio)  # their interruption is the next turn
             timings = {**heard.timings, "llm": result.get("first_token", 0.0),
-                       **{k: v for k, v in result.items() if k != "text"}}
-            turn = Turn(heard.text, result.get("text", ""), timings, streamed=True)
+                       **{k: v for k, v in result.items() if k not in ("text", "interrupted")}}
+            turn = Turn(heard.text, result.get("text", ""), timings, streamed=True,
+                        interrupted=interrupted)
         else:
             reply = self.brain.reply(heard.text)
             self.log(f"  Priya: {reply.text}")

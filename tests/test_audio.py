@@ -59,3 +59,33 @@ def test_duration_and_peak():
     assert audio.duration(x) == pytest.approx(2.0)
     assert audio.peak_level(x) == pytest.approx(0.25, abs=1e-3)
     assert audio.peak_level(np.array([], dtype=np.float32)) == 0.0
+
+
+# ------------------------------------------------------------ interruptible playback
+class FakeSD:
+    def __init__(self):
+        self.calls = []
+
+    def play(self, audio, rate):
+        self.calls.append("play")
+
+    def stop(self):
+        self.calls.append("stop")
+
+    def wait(self):
+        self.calls.append("wait")
+
+
+def test_play_interruptible_finishes_normally():
+    import threading
+    sd = FakeSD()
+    stopped = audio.play_interruptible(sine(0.05), stop_event=threading.Event(), sd=sd)
+    assert stopped is False and sd.calls == ["play", "wait"]
+
+
+def test_play_interruptible_stops_when_event_set():
+    import threading
+    sd, ev = FakeSD(), threading.Event()
+    ev.set()
+    stopped = audio.play_interruptible(sine(2.0), stop_event=ev, sd=sd)
+    assert stopped is True and sd.calls == ["play", "stop"]

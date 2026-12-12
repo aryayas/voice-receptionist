@@ -144,3 +144,34 @@ def test_empty_stream_speaks_nothing():
     tts = FakeTTS()
     result = SpeechPipeline(tts, play_fn=lambda a, sample_rate: None).speak([])
     assert tts.calls == [] and result["sentences"] == 0
+
+
+# ------------------------------------------------------------ barge-in stop (B3.2)
+def test_stop_event_cuts_reply_short():
+    stop = threading.Event()
+    played = []
+    closed = []
+
+    def chunks():
+        try:
+            for c in ["First sentence is spoken. ", "Second sentence ", "never ", "arrives. ", "Third."]:
+                time.sleep(0.03)
+                yield c
+        finally:
+            closed.append(True)  # Gemini's stream was closed
+
+    def play(audio, sample_rate):
+        played.append(1)
+        stop.set()  # caller interrupts during the first sentence
+
+    result = SpeechPipeline(FakeTTS(), play_fn=play).speak(chunks(), stop_event=stop)
+    assert result["interrupted"] is True
+    assert played == [1]                    # nothing played after the interruption
+    assert result["sentences_played"] == 0  # the first sentence was cut mid-way
+    assert closed == [True]
+
+
+def test_no_stop_event_means_not_interrupted():
+    result = SpeechPipeline(FakeTTS(), play_fn=lambda a, sample_rate: None).speak(
+        ["All good here. "])
+    assert result["interrupted"] is False and result["sentences_played"] == 1

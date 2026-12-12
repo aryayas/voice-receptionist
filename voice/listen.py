@@ -20,6 +20,10 @@ from voice import config
 
 WAITING, SPEAKING, DONE, TIMEOUT = "waiting", "speaking", "done", "timeout"
 
+# The threshold measured by the most recent record_until_silence() call.
+# Barge-in reuses it so it doesn't have to measure the room again.
+last_threshold = 0.02
+
 
 def rms(block: np.ndarray) -> float:
     """Root-mean-square loudness of a block (0.0 = silence)."""
@@ -86,12 +90,14 @@ class Endpointer:
 def record_until_silence(sample_rate: int = config.SAMPLE_RATE, calibrate_seconds: float = 0.5,
                          verbose: bool = True, **endpointer_kwargs) -> np.ndarray:
     """Listen on the mic until the speaker finishes. Returns audio (empty on timeout)."""
+    global last_threshold
     import sounddevice as sd  # imported here so tests run without audio hardware
 
     with sd.InputStream(samplerate=sample_rate, channels=1, dtype="float32") as stream:
         # 1) Measure room noise so the threshold suits YOUR room
         noise, _ = stream.read(int(sample_rate * calibrate_seconds))
         threshold = threshold_from_noise(noise[:, 0])
+        last_threshold = threshold
         ep = Endpointer(sample_rate=sample_rate, threshold=threshold, **endpointer_kwargs)
         if verbose:
             print(f"  Listening... (speak now, threshold={threshold:.3f})")

@@ -207,3 +207,57 @@ def test_speaker_output_streams_with_one_voice():
         iter(["नमस्ते, आपका स्वागत है। ", "Your appointment is noted."]))
     assert edge.voices == ["hi-female", "hi-female"]
     assert result["sentences"] == 2
+
+
+# ------------------------------------------------------------ barge-in (B3.2)
+class InterruptingMouth(FakeStreamingMouth):
+    def say_stream(self, chunks):
+        result = super().say_stream(chunks)
+        result["interrupted"] = True
+        result["barge_in_audio"] = np.ones(1600, np.float32)
+        return result
+
+
+class MarkingBrain(FakeStreamingBrain):
+    def __init__(self):
+        super().__init__()
+        self.marked = 0
+
+    def mark_interrupted(self):
+        self.marked += 1
+
+
+def test_barge_in_audio_becomes_next_turn():
+    ears = agent.MicInput(FakeSTT("haan haan, bas time bataiye"),
+                          record_fn=lambda: (_ for _ in ()).throw(AssertionError("should not record")))
+    ears.use_audio(np.ones(1600, np.float32))  # first turn: pretend this was spoken
+    brain_ = MarkingBrain()
+    a = agent.VoiceAgent(ears, brain_, InterruptingMouth(), log=lambda *_: None)
+
+    turn = a.run_turn()
+    assert turn.interrupted
+    assert brain_.marked == 1
+    assert "barge_in_audio" not in turn.timings
+    # The interruption was handed to the ears: the next hear() uses it without recording
+    assert ears.hear().text == "haan haan, bas time bataiye"
+
+
+def test_speaker_output_with_monitor_returns_caller_audio():
+    class FakeMonitor:
+        def __init__(self, on_interrupt):
+            self.on_interrupt = on_interrupt
+
+        def start(self):
+            return self
+
+        def finish(self):
+            return np.ones(800, np.float32)
+
+    def interrupting_play(audio, sample_rate, stop_event):
+        stop_event.set()  # the caller talks over the first sentence
+
+    mouth = agent.SpeakerOutput(FakeTTS("edge"), log=lambda *_: None,
+                                barge_in_factory=FakeMonitor, play_fn=interrupting_play)
+    result = mouth.say_stream(iter(["This will be interrupted soon. ", "Never said."]))
+    assert result["interrupted"] is True
+    assert len(result["barge_in_audio"]) == 800

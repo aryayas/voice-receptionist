@@ -130,3 +130,13 @@ def test_reply_stream_saves_partial_reply_if_stopped_early():
     next(stream)
     stream.close()  # e.g. playback crashed
     assert r.history[-1] == {"role": "model", "text": "First part."}
+
+
+def test_mark_interrupted_annotates_last_reply():
+    r = brain.Receptionist(client=FakeClient(["Root canal costs six thousand rupees."]))
+    r.reply("price?")
+    r.mark_interrupted()
+    assert r.history[-1]["text"].endswith("[caller interrupted me here]")
+    r.history.append({"role": "user", "text": "ok"})
+    r.mark_interrupted()  # last message is the user's: nothing changes
+    assert r.history[-1]["text"] == "ok"

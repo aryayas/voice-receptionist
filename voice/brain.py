@@ -86,6 +86,12 @@ class Receptionist:
     def reset(self) -> None:
         self.history.clear()
 
+    def mark_interrupted(self) -> None:
+        """Tell the model its last reply was cut off, so it doesn't assume
+        the caller heard all of it."""
+        if self.history and self.history[-1]["role"] == "model":
+            self.history[-1]["text"] += " [caller interrupted me here]"
+
     def _trimmed_history(self) -> list[dict]:
         keep = self.history[-self.max_turns * 2:]
         # Gemini expects the conversation to start with the user.

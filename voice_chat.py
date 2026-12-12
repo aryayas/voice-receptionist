@@ -2,6 +2,7 @@
 
 B3: replies are STREAMED by default - Priya starts speaking her first sentence
 while Gemini is still writing the rest. Use --no-stream to compare with B2.
+--barge-in lets you interrupt her mid-sentence (use headphones for best results).
 
 Examples:
     python voice_chat.py                       # mic + Whisper + Edge, streaming
@@ -10,6 +11,8 @@ Examples:
     python voice_chat.py --tts gemini          # Gemini speaks instead
     python voice_chat.py --keyboard            # type, Priya speaks
     python voice_chat.py --keyboard --mute     # pure text chat (watch the text stream in)
+    python voice_chat.py --barge-in            # interrupt Priya (laptop speakers)
+    python voice_chat.py --barge-in --barge-factor 1.5   # with headphones: more sensitive
 
 Say "bye" (or "alvida") to end the call. Ctrl+C also stops it.
 """
@@ -17,6 +20,7 @@ Say "bye" (or "alvida") to end the call. Ctrl+C also stops it.
 import argparse
 import sys
 
+from voice import bargein
 from voice import stt as stt_module
 from voice import tts as tts_module
 from voice.agent import (KeyboardInput, MicInput, PrintOutput, SpeakerOutput,
@@ -32,6 +36,8 @@ def print_turn_timing(turn) -> None:
                 f"sentences={t.get('sentences', '-')}")
     else:
         line = "  ".join(f"{k}={t.get(k, 0):.2f}s" for k in ["listen", "stt", "llm", "tts", "playback"])
+    if turn.interrupted:
+        line += "  INTERRUPTED"
     print(f"  [timing] {line}")
     print(f"  [wait]   caller waited {turn.response_latency:.2f}s in silence\n")
 
@@ -68,17 +74,28 @@ def main() -> int:
     parser.add_argument("--keyboard", action="store_true", help="type instead of speaking")
     parser.add_argument("--mute", action="store_true", help="print replies instead of speaking")
     parser.add_argument("--no-stream", action="store_true", help="wait for full replies (B2 mode)")
+    parser.add_argument("--barge-in", action="store_true", help="let the caller interrupt Priya")
+    parser.add_argument("--barge-factor", type=float, default=4.0,
+                        help="how much louder you must be while Priya talks (4 speakers, 1.5 headphones)")
     parser.add_argument("--max-turns", type=int, default=20)
     args = parser.parse_args()
 
+    barge_in = args.barge_in
+    if barge_in and (args.keyboard or args.mute or args.no_stream):
+        print("NOTE: --barge-in needs the mic, the speaker and streaming. Turning it off.")
+        barge_in = False
+
     ears = KeyboardInput() if args.keyboard else MicInput(stt_module.get_engine(args.stt))
-    mouth = PrintOutput() if args.mute else SpeakerOutput(tts_module.get_engine(args.tts))
+    factory = bargein.make_monitor_factory(factor=args.barge_factor) if barge_in else None
+    mouth = (PrintOutput() if args.mute
+             else SpeakerOutput(tts_module.get_engine(args.tts), barge_in_factory=factory))
     agent = VoiceAgent(ears, Receptionist(), mouth, stream=not args.no_stream)
 
     print("=" * 60)
     print(f" Priya @ Sharma Dental Clinic  |  ears: {'keyboard' if args.keyboard else args.stt}"
           f"  |  voice: {'muted' if args.mute else args.tts}"
-          f"  |  {'non-streaming' if args.no_stream else 'streaming'}")
+          f"  |  {'non-streaming' if args.no_stream else 'streaming'}"
+          f"{'  |  barge-in ON' if barge_in else ''}")
     print(" Say 'bye' to end.  Ctrl+C to quit.")
     print("=" * 60)
 

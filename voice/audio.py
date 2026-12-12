@@ -83,3 +83,25 @@ def duration(audio: np.ndarray, sample_rate: int = config.SAMPLE_RATE) -> float:
 def peak_level(audio: np.ndarray) -> float:
     """Loudest sample (0.0 = silence, 1.0 = maximum). Below ~0.01 means silence."""
     return float(np.max(np.abs(audio))) if len(audio) else 0.0
+
+
+def play_interruptible(audio: np.ndarray, sample_rate: int = config.SAMPLE_RATE,
+                       stop_event=None, poll_seconds: float = 0.02, sd=None) -> bool:
+    """Play audio, but stop early if stop_event is set (used for barge-in).
+
+    Returns True if playback was interrupted, False if it finished normally.
+    """
+    import time
+
+    if sd is None:
+        import sounddevice as sd  # tests pass a fake module here
+
+    sd.play(audio, sample_rate)
+    end_time = time.perf_counter() + len(audio) / sample_rate
+    while time.perf_counter() < end_time:
+        if stop_event is not None and stop_event.is_set():
+            sd.stop()  # cut the sound immediately
+            return True
+        time.sleep(poll_seconds)
+    sd.wait()
+    return False

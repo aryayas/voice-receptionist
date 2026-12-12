@@ -12,6 +12,9 @@ With streaming, three workers run at the same time, like an assembly line:
 Sentence 1 is already playing while sentence 2 is being synthesized and
 sentence 3 is still being written. The caller only waits for the FIRST
 sentence. That wait is "time to first audio" (TTFA), the number to beat.
+
+B3 part 2 (barge-in): if stop_event is set, everything stops - the LLM
+stream is closed, queued sentences are skipped, playback is cut.
 """
 
 import queue
@@ -73,7 +76,8 @@ class SpeechPipeline:
         self.voice_fn = voice_fn or (lambda text: None)
         self.on_sentence = on_sentence or (lambda s: None)
 
-    def speak(self, chunks: Iterable[str]) -> dict:
+    def speak(self, chunks: Iterable[str], stop_event: threading.Event | None = None) -> dict:
+        stop = stop_event or threading.Event()
         start = time.perf_counter()
         marks: dict[str, float] = {}
         errors: list[BaseException] = []
@@ -87,6 +91,8 @@ class SpeechPipeline:
         def tts_worker():
             try:
                 while (sentence := tts_queue.get()) is not _STOP:
+                    if stop.is_set():
+                        continue  # interrupted: skip remaining sentences
                     # Pick the voice ONCE per reply, so it doesn't switch mid-answer
                     if "voice" not in voice_holder:
                         voice_holder["voice"] = self.voice_fn(sentence)
@@ -98,11 +104,17 @@ class SpeechPipeline:
             finally:
                 play_queue.put(_STOP)
 
+        played = []
+
         def play_worker():
             try:
                 while (speech := play_queue.get()) is not _STOP:
+                    if stop.is_set():
+                        continue
                     mark("first_audio")  # the moment the caller starts hearing Priya
                     self.play_fn(speech.audio, sample_rate=speech.sample_rate)
+                    if not stop.is_set():
+                        played.append(speech)
             except BaseException as e:
                 errors.append(e)
 
@@ -126,6 +138,8 @@ class SpeechPipeline:
 
         try:
             for chunk in chunks:  # this loop runs while the LLM is still writing
+                if stop.is_set():
+                    break  # caller interrupted: stop reading the LLM
                 if not chunk:
                     continue
                 mark("first_token")
@@ -133,9 +147,13 @@ class SpeechPipeline:
                 for sentence in splitter.feed(chunk):
                     send(sentence)
             marks["llm_done"] = time.perf_counter() - start
-            for sentence in splitter.flush():
-                send(sentence)
+            if not stop.is_set():
+                for sentence in splitter.flush():
+                    send(sentence)
         finally:
+            close = getattr(chunks, "close", None)
+            if stop.is_set() and close:
+                close()  # ends Gemini's stream; brain saves the partial reply
             tts_queue.put(_STOP)
             tts_thread.join()
             play_thread.join()
@@ -147,5 +165,7 @@ class SpeechPipeline:
             **marks,
             "total": time.perf_counter() - start,
             "sentences": n_sentences,
+            "sentences_played": len(played),
+            "interrupted": stop.is_set(),
             "text": clean_for_speech("".join(parts)),
         }
