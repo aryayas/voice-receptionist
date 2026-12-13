@@ -225,3 +225,13 @@ def test_complete_phone_call_end_to_end():
     assert agent.turns[0].streamed and agent.turns[0].timings["sentences"] == 2
     assert agent.turns[1].ended
     assert received.count("mark") == 4 and received.count("media") >= 40
+
+
+def test_dialer_page_branding():
+    client, _ = make_client()
+    page = client.get("/").text
+    assert "Call Priya" in page and "Sharma Dental Clinic" in page and "{{" not in page
+    app = server.create_app(lambda line: None, server.Settings(pin="1"), log=lambda m: None,
+                            branding={"NAME": "Disha", "ORG": "JobHunt <Agent>", "TAGLINE": "Hi"})
+    page = TestClient(app).get("/").text
+    assert "Call Disha" in page and "JobHunt &lt;Agent&gt;" in page and "{{" not in page

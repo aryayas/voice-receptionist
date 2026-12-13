@@ -13,12 +13,14 @@ several times before it is ready to speak:
     Gemini -> "जी, कल शाम 4 या 5 बजे free है। कौन सा time ठीक रहेगा?"
 """
 
+import json
 import re
 import time
 from dataclasses import dataclass
 from typing import Callable, Iterator
 
 from voice import config
+from voice.confirm import classify_confirmation
 from voice.language import LANGUAGE_NAMES
 from voice.tools import describe_call, today_line
 
@@ -130,7 +132,9 @@ class Receptionist:
                  system_prompt: str | None = None, max_turns: int = 10,
                  toolbox=None, now_fn: Callable | None = None,
                  on_tool: Callable[[str], None] | None = None, filler: str | None = FILLER,
-                 on_error: Callable[[str], None] | None = None):
+                 on_error: Callable[[str], None] | None = None, greeting: str = GREETING,
+                 confirm_tools: set[str] | None = None,
+                 tool_fillers: dict[str, str] | None = None, max_output_tokens: int = 300):
         self.model_name = model
         self._fixed_prompt = system_prompt
         self.max_turns = max_turns           # 1 turn = caller message + our reply
@@ -143,6 +147,13 @@ class Receptionist:
         self.filler = filler
         self.tool_calls: list[dict] = []     # everything the model asked us to run
         self.caller_language = "unknown"     # set by the agent each turn (B5)
+        self.greeting_text = greeting
+        self.max_output_tokens = max_output_tokens
+        # Finale: tools that CHANGE data only run after the user says yes (checked in code)
+        self.confirm_tools = set(confirm_tools or ())
+        self.pending: dict | None = None     # an action waiting for the user's yes
+        # Finale: a custom "please wait" line for slow tools (e.g. a 1-minute job search)
+        self.tool_fillers = dict(tool_fillers or {})
         self._client = client                # tests pass a fake here
 
     @property
@@ -166,7 +177,7 @@ class Receptionist:
     @property
     def system_prompt(self) -> str:
         if self._fixed_prompt is not None:
-            return self._fixed_prompt
+            return self._fixed_prompt + self._language_line()
         if self.toolbox is None:
             return SYSTEM_PROMPT + self._language_line()
         now = self.now_fn() if self.now_fn else None
@@ -175,8 +186,8 @@ class Receptionist:
 
     def greeting(self) -> str:
         """Fixed greeting: instant, and no LLM call needed."""
-        self.history.append({"role": "model", "text": GREETING})
-        return GREETING
+        self.history.append({"role": "model", "text": self.greeting_text})
+        return self.greeting_text
 
     def reset(self) -> None:
         self.history.clear()
@@ -212,7 +223,7 @@ class Receptionist:
         kwargs = dict(
             system_instruction=self.system_prompt,
             temperature=0.4,          # friendly but consistent
-            max_output_tokens=300,    # short spoken replies (+ room for tool calls)
+            max_output_tokens=self.max_output_tokens,  # short spoken replies (+ tool calls)
         )
         if self.toolbox is not None:
             kwargs["tools"] = self.toolbox.declarations()
@@ -222,7 +233,41 @@ class Receptionist:
         user_text = (user_text or "").strip()
         if not user_text:
             raise ValueError("Caller said nothing.")
+        if self.pending is not None:
+            user_text += "\n" + self._resolve_pending(user_text)
         self.history.append({"role": "user", "text": user_text})
+
+    # ------------------------------------------------------------ confirmations (Finale)
+    def _resolve_pending(self, user_text: str) -> str:
+        """The user just answered "shall I do X?". CODE checks the answer, not the model."""
+        action, self.pending = self.pending, None
+        name, args = action["name"], action["args"]
+        if classify_confirmation(user_text) != "yes":
+            self.on_tool(f"{name} NOT run: the user did not clearly say yes")
+            return (f"[System note: the user did NOT confirm, so {name} was NOT run. "
+                    "Do not run it unless they ask again.]")
+        result = self.toolbox.call(name, args)
+        self.tool_calls.append({"name": name, "args": args, "result": result})
+        self.on_tool("confirmed -> " + describe_call(name, args, result))
+        return (f"[System note: the user confirmed. {name} was run. "
+                f"Result: {json.dumps(result, ensure_ascii=False, default=str)}. "
+                "Tell the user the outcome in one sentence.]")
+
+    def _run_tool(self, name: str, args: dict) -> dict:
+        """Run a tool, unless it changes data: then park it until the user says yes."""
+        if name in self.confirm_tools:
+            if self.pending is not None:
+                return {"error": "Another action is already waiting for confirmation. "
+                                 "Handle that one first."}
+            self.pending = {"name": name, "args": args}
+            self.on_tool(f"{name}({args}) is waiting for the user's yes")
+            return {"status": "waiting_for_confirmation",
+                    "instruction": "This action has NOT been done yet. Ask the user to confirm "
+                                   "this exact action by saying yes. Do not call the tool again."}
+        result = self.toolbox.call(name, args)
+        self.tool_calls.append({"name": name, "args": args, "result": result})
+        self.on_tool(describe_call(name, args, result))
+        return result
 
     # ------------------------------------------------------------ the core loop
     def _generate(self, stream: bool) -> Iterator[str]:
@@ -269,24 +314,26 @@ class Receptionist:
                 if not calls or self.toolbox is None:
                     break
 
-                # Fill the silence while the tools run (only once per turn)
-                if self.filler and not filler_said and not text_this_round:
+                # Fill the silence while the tools run (only once per turn).
+                # Slow tools get their own line ("this takes about a minute").
+                filler = next((self.tool_fillers[c.name] for c in calls
+                               if c.name in self.tool_fillers), self.filler)
+                only_confirmations = all(c.name in self.confirm_tools for c in calls)
+                if filler and not filler_said and not text_this_round and not only_confirmations:
                     filler_said = True
-                    spoken.append(self.filler)
-                    yield self.filler
+                    spoken.append(filler)
+                    yield filler
 
                 # Send back: the model's request + our results, then ask again
                 contents.append(types.Content(role="model", parts=model_parts))
                 results = []
                 for call in calls:
-                    args = dict(call.args or {})
-                    result = self.toolbox.call(call.name, args)
-                    self.tool_calls.append({"name": call.name, "args": args, "result": result})
-                    self.on_tool(describe_call(call.name, args, result))
+                    result = self._run_tool(call.name, dict(call.args or {}))
                     results.append(types.Part.from_function_response(name=call.name, response=result))
                 contents.append(types.Content(role="user", parts=results))
 
-            if not any(s.strip() for s in spoken if s != self.filler):
+            fillers = {self.filler, *self.tool_fillers.values()}
+            if not any(s.strip() for s in spoken if s not in fillers):
                 spoken.append(FALLBACK_REPLY)
                 yield FALLBACK_REPLY
         finally:

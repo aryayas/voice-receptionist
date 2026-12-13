@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Call Priya · Sharma Dental Clinic</title>
+<title>Call {{NAME}} · {{ORG}}</title>
 <style>
   :root { --ink:#1d2433; --muted:#6b7385; --line:#e4e7ee; --brand:#0f766e; --brand-soft:#e6f4f2; --bad:#b42318; }
   * { box-sizing: border-box; }
@@ -34,13 +34,13 @@
 </head>
 <body>
 <div class="card">
-  <h1>📞 Sharma Dental Clinic</h1>
-  <p class="sub">Talk to Priya, the AI receptionist. Hindi, English or Hinglish.</p>
+  <h1>📞 {{ORG}}</h1>
+  <p class="sub">{{TAGLINE}}</p>
 
   <label for="pin">Access PIN</label>
   <input id="pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Ask the owner for the PIN">
 
-  <button id="call">Call Priya</button>
+  <button id="call">Call {{NAME}}</button>
 
   <div class="status"><span class="dot" id="dot"></span><span id="status">Not connected</span></div>
   <div class="meter"><div id="level"></div></div>
@@ -167,7 +167,7 @@ async function startCall() {
     send({ event: "start", streamSid, start: { streamSid, callSid: streamSid,
            customParameters: { pin: $("pin").value },
            mediaFormat: { encoding: "audio/x-mulaw", sampleRate: 8000, channels: 1 } } });
-    setStatus("Connected. Priya is answering…", true);
+    setStatus("Connected. {{NAME}} is answering…", true);
     $("call").textContent = "Hang up"; $("call").classList.add("hang"); $("call").disabled = false;
     markTimer = setInterval(() => flushMarks(false), 50);
   };
@@ -193,7 +193,7 @@ function endCall() {
   }
   ws = null; mic = null; ctx = null; marks = []; sources.clear(); outBytes = []; carry = new Float32Array(0);
   setStatus("Call ended"); $("level").style.width = "0";
-  $("call").textContent = "Call Priya"; $("call").classList.remove("hang"); $("call").disabled = false;
+  $("call").textContent = "Call {{NAME}}"; $("call").classList.remove("hang"); $("call").disabled = false;
 }
 
 $("call").onclick = () => (ws ? endCall() : startCall());

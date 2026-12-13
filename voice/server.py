@@ -15,6 +15,7 @@ Security (the server is on the public internet!):
 
 import asyncio
 import base64
+import html
 import hashlib
 import hmac
 import os
@@ -33,6 +34,8 @@ from voice import telephony
 from voice.phone import PhoneLine
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+PRIYA_BRANDING = {"NAME": "Priya", "ORG": "Sharma Dental Clinic",
+                  "TAGLINE": "Talk to Priya, the AI receptionist. Hindi, English or Hinglish."}
 TOKEN_TTL_SECONDS = 60
 
 
@@ -81,7 +84,7 @@ class CallTokens:
 
 # ---------------------------------------------------------------- the app
 def create_app(run_call: Callable[[PhoneLine], None], settings: Settings | None = None,
-               log: Callable[[str], None] = print) -> FastAPI:
+               log: Callable[[str], None] = print, branding: dict | None = None) -> FastAPI:
     """run_call(line) runs one whole call in a background thread (blocking is fine there)."""
     settings = settings or Settings()
     tokens = CallTokens()
@@ -104,7 +107,10 @@ def create_app(run_call: Callable[[PhoneLine], None], settings: Settings | None 
 
     @app.get("/", response_class=HTMLResponse)
     def dialer():
-        return (STATIC_DIR / "phone.html").read_text(encoding="utf-8")
+        page = (STATIC_DIR / "phone.html").read_text(encoding="utf-8")
+        for key, value in (branding or PRIYA_BRANDING).items():
+            page = page.replace("{{" + key + "}}", html.escape(value))
+        return page
 
     @app.post("/twilio/voice")
     async def twilio_voice(request: Request):

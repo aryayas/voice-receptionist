@@ -115,8 +115,9 @@ class SpeakerOutput:
     """Real mouth: synthesize, then play."""
 
     def __init__(self, tts, play: bool = True, log=print, barge_in_factory=None,
-                 play_fn=audio_utils.play_interruptible):
+                 play_fn=audio_utils.play_interruptible, name: str = "Priya"):
         self.tts = tts
+        self.name = name  # how the assistant is labelled in logs
         self.play = play
         self.log = log
         self.barge_in_factory = barge_in_factory  # None = barge-in off
@@ -144,7 +145,7 @@ class SpeakerOutput:
 
         pipeline = SpeechPipeline(
             self.tts, play_fn=self._play, voice_fn=self._voice_for,
-            on_sentence=lambda sentence: self.log(f"  Priya: {sentence}"),
+            on_sentence=lambda sentence: self.log(f"  {self.name}: {sentence}"),
         )
         try:
             result = pipeline.speak(chunks, stop_event=self._stop)
@@ -152,7 +153,7 @@ class SpeakerOutput:
             caller_audio = monitor.finish() if monitor is not None else None
 
         if caller_audio is not None:
-            self.log("  (caller interrupted - Priya stopped)")
+            self.log(f"  (caller interrupted - {self.name} stopped)")
             result["barge_in_audio"] = caller_audio
         return result
 
@@ -160,8 +161,9 @@ class SpeakerOutput:
 class PrintOutput:
     """Mute mode: just print the reply."""
 
-    def __init__(self, write=None):
+    def __init__(self, write=None, name: str = "Priya"):
         self.write = write or (lambda text: print(text, end="", flush=True))
+        self.name = name
 
     def say(self, text: str) -> dict:
         return {"tts": 0.0, "playback": 0.0}
@@ -171,7 +173,7 @@ class PrintOutput:
         start = time.perf_counter()
         marks: dict = {}
         parts: list[str] = []
-        self.write("  Priya: ")
+        self.write(f"  {self.name}: ")
         for chunk in chunks:
             if chunk:
                 marks.setdefault("first_token", time.perf_counter() - start)
@@ -205,7 +207,8 @@ class Turn:
 
 class VoiceAgent:
     def __init__(self, ears, brain, mouth, log=print, stream: bool = True,
-                 tracker: LanguageTracker | None = None):
+                 tracker: LanguageTracker | None = None, name: str = "Priya"):
+        self.name = name  # how the assistant is labelled in logs
         self.ears = ears
         self.brain = brain
         self.mouth = mouth
@@ -230,7 +233,7 @@ class VoiceAgent:
 
     def greet(self) -> str:
         text = self.brain.greeting()
-        self.log(f"  Priya: {text}")
+        self.log(f"  {self.name}: {text}")
         self.mouth.say(text)
         return text
 
@@ -242,7 +245,7 @@ class VoiceAgent:
         language = self._update_language(heard.text)
 
         if wants_to_end(heard.text):
-            self.log(f"  Priya: {GOODBYE}")
+            self.log(f"  {self.name}: {GOODBYE}")
             timings = {**heard.timings, "llm": 0.0, **self.mouth.say(GOODBYE)}
             turn = Turn(heard.text, GOODBYE, timings, ended=True)
         elif self.can_stream:
@@ -259,7 +262,7 @@ class VoiceAgent:
                         interrupted=interrupted)
         else:
             reply = self.brain.reply(heard.text)
-            self.log(f"  Priya: {reply.text}")
+            self.log(f"  {self.name}: {reply.text}")
             timings = {**heard.timings, "llm": reply.seconds_taken, **self.mouth.say(reply.text)}
             turn = Turn(heard.text, reply.text, timings)
 

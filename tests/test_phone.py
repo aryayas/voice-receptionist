@@ -200,3 +200,10 @@ def test_run_call_does_not_end_an_already_hung_up_call():
     line.hang_up()
     phone.run_call(FakeAgent([]), line, log=lambda m: None)
     assert ended == []
+
+
+def test_call_logger_uses_the_assistant_name():
+    web, sent, _ = make_line(is_web=True)
+    log = phone.call_logger(web, "x", log=lambda m: None, assistant="Disha")
+    log("  Disha: नमस्ते Yash")
+    assert json.loads(sent[0]) == {"event": "transcript", "role": "priya", "text": "नमस्ते Yash"}

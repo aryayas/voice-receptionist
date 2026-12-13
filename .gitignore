@@ -27,3 +27,6 @@ eval/results/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Logs (JobHunt server progress)
+logs/

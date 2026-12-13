@@ -19,3 +19,6 @@ fastapi>=0.115             # web server: Twilio webhook + WebSocket
 uvicorn>=0.30              # runs the FastAPI app
 websockets>=13             # WebSocket support for uvicorn
 httpx>=0.27                # needed by FastAPI's test client
+
+# --- Finale: talk to JobHunt Agent over MCP ---
+mcp>=1.30                  # Model Context Protocol client (works with JobHunt's MCP 1.30 server)

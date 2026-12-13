@@ -300,3 +300,13 @@ def test_gemini_stt_never_gets_a_forced_language():
     ears.set_language("hi")
     ears.hear()
     assert stt.languages == [None]
+
+
+def test_assistant_name_is_configurable():
+    logs, written = [], []
+    a = agent.VoiceAgent(FakeEars(["hi"]), FakeBrain(), FakeMouth(), log=logs.append, name="Disha")
+    a.greet()
+    a.run_turn()
+    assert logs[0].startswith("  Disha:") and any(l.startswith("  Disha: echo") for l in logs)
+    agent.PrintOutput(write=written.append, name="Disha").say_stream(iter(["ok"]))
+    assert written[0] == "  Disha: "

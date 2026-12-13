@@ -185,12 +185,13 @@ class LockedSTT:
             return self.inner.transcribe(audio, language=language)
 
 
-def call_logger(line: PhoneLine, call_id: str, log=print) -> Callable[[str], None]:
+def call_logger(line: PhoneLine, call_id: str, log=print,
+                assistant: str = "Priya") -> Callable[[str], None]:
     """Agent log lines -> server console, plus live transcript for the browser dialer."""
     def write(message: str) -> None:
         log(f"[{call_id}] {message.strip()}")
         text = message.strip()
-        for prefix, role in (("Caller:", "caller"), ("Priya:", "priya")):
+        for prefix, role in (("Caller:", "caller"), (f"{assistant}:", "priya")):
             if text.startswith(prefix):
                 line.send_event({"event": "transcript", "role": role,
                                  "text": text[len(prefix):].strip()})

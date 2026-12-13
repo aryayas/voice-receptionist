@@ -322,3 +322,96 @@ def test_missing_key_still_fails_loudly(monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     with pytest.raises(config.ConfigError):
         brain.Receptionist().reply("hello")
+
+
+# ------------------------------------------------------------------ Finale: confirmations
+class RecordingToolbox:
+    """Fake toolbox: records every REAL execution."""
+
+    def __init__(self):
+        self.executed = []
+
+    def declarations(self):
+        return [types.Tool(function_declarations=[types.FunctionDeclaration(
+            name=n, description=n, parameters_json_schema={"type": "object", "properties": {}})
+            for n in ("read_thing", "approve_thing", "slow_search")])]
+
+    def call(self, name, args):
+        self.executed.append((name, args))
+        return {"ok": True, "name": name}
+
+
+def confirm_brain(script, **kw):
+    box = RecordingToolbox()
+    client = FakeClient(script)
+    r = brain.Receptionist(client=client, toolbox=box, system_prompt="You are a test bot.",
+                           confirm_tools={"approve_thing"}, **kw)
+    return r, box, client
+
+
+def test_write_tool_waits_for_yes_and_runs_only_then():
+    r, box, client = confirm_brain([
+        call_response("approve_thing", id=7),
+        text_response("Should I approve it? Say yes."),
+        text_response("Done, approved."),
+    ])
+    assert r.reply("approve it").text == "Should I approve it? Say yes."
+    assert box.executed == []                                   # NOT run yet
+    parked = client.requests[1]["contents"][-1].parts[0].function_response.response
+    assert parked["status"] == "waiting_for_confirmation"
+
+    assert r.reply("haan").text == "Done, approved."
+    assert box.executed == [("approve_thing", {"id": 7})]       # run by CODE after yes
+    assert "the user confirmed" in r.history[-2]["text"] and r.pending is None
+
+
+@pytest.mark.parametrize("answer", ["nahi", "wait", "what was the salary?"])
+def test_anything_but_yes_cancels(answer):
+    r, box, _ = confirm_brain([call_response("approve_thing"), text_response("Confirm?"),
+                               text_response("Okay, I won't.")])
+    r.reply("approve it")
+    r.reply(answer)
+    assert box.executed == [] and r.pending is None
+    assert "did NOT confirm" in r.history[-2]["text"]
+
+
+def test_read_tools_run_immediately():
+    r, box, _ = confirm_brain([call_response("read_thing"), text_response("Here it is.")])
+    r.reply("read it")
+    assert box.executed == [("read_thing", {})] and r.pending is None
+
+
+def test_only_one_pending_action_at_a_time():
+    both = types.GenerateContentResponse(candidates=[types.Candidate(content=types.Content(
+        role="model", parts=[types.Part.from_function_call(name="approve_thing", args={"id": 1}),
+                             types.Part.from_function_call(name="approve_thing", args={"id": 2})]))])
+    r, box, client = confirm_brain([both, text_response("Confirm the first one?")])
+    r.reply("approve both")
+    responses = [p.function_response.response for p in client.requests[1]["contents"][-1].parts]
+    assert responses[0]["status"] == "waiting_for_confirmation"
+    assert "already waiting" in responses[1]["error"]
+    assert r.pending == {"name": "approve_thing", "args": {"id": 1}}
+
+
+def test_no_filler_before_a_confirmation_question():
+    r, _, _ = confirm_brain([call_response("approve_thing"), text_response("Say yes to confirm.")])
+    assert brain.FILLER.strip() not in r.reply("approve it").text
+
+
+def test_slow_tool_gets_its_own_filler():
+    r, _, _ = confirm_brain([[call_response("slow_search")], [text_response("Found one.")]],
+                            tool_fillers={"slow_search": "This takes a minute. "})
+    assert list(r.reply_stream("search")) == ["This takes a minute. ", "Found one."]
+
+
+def test_persona_options():
+    client = FakeClient([text_response("Hi"), text_response("Hello")])
+    r = brain.Receptionist(client=client, system_prompt="Custom persona.", greeting="Hello Yash!",
+                           max_output_tokens=600)
+    assert r.greeting() == "Hello Yash!"
+    r.reply("hi")
+    cfg = client.requests[0]["config"]
+    assert cfg.system_instruction == "Custom persona." and cfg.max_output_tokens == 600
+    r.set_caller_language("hi")
+    r.reply("नमस्ते")
+    assert "speaking Hindi" in client.requests[1]["config"].system_instruction
