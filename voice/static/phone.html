@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Call Priya · Sharma Dental Clinic</title>
+<style>
+  :root { --ink:#1d2433; --muted:#6b7385; --line:#e4e7ee; --brand:#0f766e; --brand-soft:#e6f4f2; --bad:#b42318; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans Devanagari", sans-serif;
+         color:var(--ink); background:#f6f7f9; display:flex; justify-content:center; padding:24px 16px; }
+  .card { width:100%; max-width:440px; background:#fff; border:1px solid var(--line); border-radius:16px; padding:24px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .sub { color:var(--muted); font-size:14px; margin:0 0 20px; }
+  label { font-size:13px; color:var(--muted); display:block; margin-bottom:6px; }
+  input { width:100%; padding:10px 12px; font-size:16px; border:1px solid var(--line); border-radius:10px; margin-bottom:16px; }
+  button { width:100%; padding:14px; font-size:16px; font-weight:600; border:0; border-radius:12px; cursor:pointer;
+           background:var(--brand); color:#fff; }
+  button.hang { background:var(--bad); }
+  button:disabled { opacity:.5; cursor:default; }
+  .status { margin:16px 0 8px; font-size:14px; color:var(--muted); display:flex; align-items:center; gap:8px; }
+  .dot { width:10px; height:10px; border-radius:50%; background:#c3c8d2; }
+  .dot.live { background:#16a34a; }
+  .meter { height:6px; background:var(--line); border-radius:3px; overflow:hidden; margin-bottom:16px; }
+  .meter div { height:100%; width:0; background:var(--brand); transition:width .08s; }
+  .log { border-top:1px solid var(--line); padding-top:12px; max-height:340px; overflow-y:auto; font-size:15px; }
+  .msg { margin:8px 0; padding:8px 12px; border-radius:12px; line-height:1.4; }
+  .caller { background:#eef1f6; margin-left:40px; }
+  .priya { background:var(--brand-soft); margin-right:40px; }
+  .tool { color:var(--muted); font-size:12px; font-family: ui-monospace, Consolas, monospace; margin:4px 0; }
+  .err { color:var(--bad); font-size:14px; }
+  .note { color:var(--muted); font-size:12px; margin-top:16px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>📞 Sharma Dental Clinic</h1>
+  <p class="sub">Talk to Priya, the AI receptionist. Hindi, English or Hinglish.</p>
+
+  <label for="pin">Access PIN</label>
+  <input id="pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Ask the owner for the PIN">
+
+  <button id="call">Call Priya</button>
+
+  <div class="status"><span class="dot" id="dot"></span><span id="status">Not connected</span></div>
+  <div class="meter"><div id="level"></div></div>
+  <div class="log" id="log"></div>
+  <p class="note">Your voice is sent to this demo server only during the call. Audio uses the same
+    8 kHz mu-law format and messages as a real Twilio phone call.</p>
+</div>
+
+<script>
+// ------------------------------------------------------------ G.711 mu-law
+function linearToMulaw(sample) {
+  let x = Math.max(-1, Math.min(1, sample)) * 32767 | 0;
+  const sign = x < 0 ? 0x80 : 0;
+  if (x < 0) x = -x;
+  x = Math.min(x, 32635) + 0x84;
+  let exponent = 7;
+  for (let mask = 0x4000; (x & mask) === 0 && exponent > 0; mask >>= 1) exponent--;
+  const mantissa = (x >> (exponent + 3)) & 0x0F;
+  return (~(sign | (exponent << 4) | mantissa)) & 0xFF;
+}
+const MULAW_TABLE = new Float32Array(256);
+for (let i = 0; i < 256; i++) {
+  const u = ~i & 0xFF, sign = u & 0x80, exp = (u >> 4) & 7, mant = u & 0x0F;
+  const mag = (((mant << 3) + 0x84) << exp) - 0x84;
+  MULAW_TABLE[i] = (sign ? -mag : mag) / 32768;
+}
+
+// Captures mic audio in small blocks on the audio thread
+const WORKLET = `class Tap extends AudioWorkletProcessor {
+  process(inputs) { const ch = inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; }
+}
+registerProcessor('tap', Tap);`;
+
+const $ = (id) => document.getElementById(id);
+let ws = null, ctx = null, mic = null, streamSid = null;
+let pending = [], carry = new Float32Array(0), outBytes = [];
+let nextTime = 0, sources = new Set(), marks = [], markTimer = null;
+
+function setStatus(text, live) { $("status").textContent = text; $("dot").classList.toggle("live", !!live); }
+function addLog(cls, text) {
+  const div = document.createElement("div");
+  div.className = cls; div.textContent = text;
+  $("log").appendChild(div); $("log").scrollTop = $("log").scrollHeight;
+}
+function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+
+// ------------------------------------------------------------ mic -> 8 kHz mu-law
+function onMicBlock(block) {
+  let peak = 0;
+  for (const s of block) peak = Math.max(peak, Math.abs(s));
+  $("level").style.width = Math.min(100, peak * 300) + "%";
+
+  // Downsample to 8 kHz by averaging (a simple low-pass + decimate)
+  const data = new Float32Array(carry.length + block.length);
+  data.set(carry); data.set(block, carry.length);
+  const ratio = ctx.sampleRate / 8000;
+  const n = Math.floor(data.length / ratio);
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(i * ratio), b = Math.floor((i + 1) * ratio);
+    let sum = 0; for (let j = a; j < b; j++) sum += data[j];
+    outBytes.push(linearToMulaw(sum / (b - a)));
+  }
+  carry = data.slice(Math.floor(n * ratio));
+
+  while (outBytes.length >= 160) {           // 160 bytes = 20 ms, like Twilio
+    const frame = outBytes.splice(0, 160);
+    send({ event: "media", streamSid, media: { track: "inbound", payload: btoa(String.fromCharCode(...frame)) } });
+  }
+}
+
+// ------------------------------------------------------------ 8 kHz mu-law -> speaker
+function playMulaw(b64) {
+  const bin = atob(b64);
+  const pcm8k = new Float32Array(bin.length);
+  for (let i = 0; i < bin.length; i++) pcm8k[i] = MULAW_TABLE[bin.charCodeAt(i)];
+  // Upsample to the AudioContext rate (some browsers reject 8 kHz buffers)
+  const ratio = ctx.sampleRate / 8000, n = Math.floor(pcm8k.length * ratio);
+  const buf = ctx.createBuffer(1, n, ctx.sampleRate), out = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) {
+    const x = i / ratio, k = Math.floor(x), f = x - k;
+    out[i] = pcm8k[k] * (1 - f) + (pcm8k[Math.min(k + 1, pcm8k.length - 1)] * f);
+  }
+  const src = ctx.createBufferSource();
+  src.buffer = buf; src.connect(ctx.destination);
+  nextTime = Math.max(nextTime, ctx.currentTime + 0.05);
+  src.start(nextTime);
+  nextTime += buf.duration;
+  sources.add(src); src.onended = () => sources.delete(src);
+}
+
+// A mark goes back once everything scheduled before it has played (Twilio behaviour)
+function queueMark(name) { marks.push({ name, at: nextTime }); }
+function flushMarks(all) {
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  while (marks.length && (all || marks[0].at <= now)) send({ event: "mark", streamSid, mark: { name: marks.shift().name } });
+}
+function clearAudio() {                       // barge-in: stop Priya immediately
+  if (!ctx) return;
+  for (const s of sources) { try { s.stop(); } catch (e) {} }
+  sources.clear(); nextTime = ctx.currentTime; flushMarks(true);
+}
+
+// ------------------------------------------------------------ call control
+async function startCall() {
+  $("call").disabled = true; $("log").innerHTML = "";
+  setStatus("Asking for microphone…");
+  try {
+    mic = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (e) {
+    setStatus("Microphone blocked. Allow it and try again."); $("call").disabled = false; return;
+  }
+  ctx = new AudioContext();
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" })));
+  const tap = new AudioWorkletNode(ctx, "tap");
+  tap.port.onmessage = (e) => onMicBlock(e.data);
+  ctx.createMediaStreamSource(mic).connect(tap);
+
+  streamSid = "web-" + Math.random().toString(36).slice(2, 10);
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/media");
+  ws.onopen = () => {
+    send({ event: "connected", protocol: "Call", version: "1.0.0" });
+    send({ event: "start", streamSid, start: { streamSid, callSid: streamSid,
+           customParameters: { pin: $("pin").value },
+           mediaFormat: { encoding: "audio/x-mulaw", sampleRate: 8000, channels: 1 } } });
+    setStatus("Connected. Priya is answering…", true);
+    $("call").textContent = "Hang up"; $("call").classList.add("hang"); $("call").disabled = false;
+    markTimer = setInterval(() => flushMarks(false), 50);
+  };
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.event === "media") playMulaw(m.media.payload);
+    else if (m.event === "mark") queueMark(m.mark.name);
+    else if (m.event === "clear") clearAudio();
+    else if (m.event === "transcript") addLog("msg " + m.role, m.text);
+    else if (m.event === "tool") addLog("tool", "⚙ " + m.text);
+    else if (m.event === "error") addLog("err", "⚠ " + m.message);
+  };
+  ws.onclose = () => endCall();
+}
+
+function endCall() {
+  if (markTimer) clearInterval(markTimer);
+  if (ws && ws.readyState === 1) { send({ event: "stop", streamSid }); ws.close(); }
+  if (mic) mic.getTracks().forEach((t) => t.stop());
+  if (ctx) {                                  // let Priya's last words finish, then close audio
+    const old = ctx, wait = Math.max(0, (nextTime - old.currentTime) * 1000) + 200;
+    setTimeout(() => old.close().catch(() => {}), wait);
+  }
+  ws = null; mic = null; ctx = null; marks = []; sources.clear(); outBytes = []; carry = new Float32Array(0);
+  setStatus("Call ended"); $("level").style.width = "0";
+  $("call").textContent = "Call Priya"; $("call").classList.remove("hang"); $("call").disabled = false;
+}
+
+$("call").onclick = () => (ws ? endCall() : startCall());
+</script>
+</body>
+</html>

@@ -13,3 +13,9 @@ edge-tts>=7.2              # free neural text-to-speech (has Hindi + Indian Engl
 
 # --- Dev ---
 pytest>=8
+
+# --- Phone server (B6) ---
+fastapi>=0.115             # web server: Twilio webhook + WebSocket
+uvicorn>=0.30              # runs the FastAPI app
+websockets>=13             # WebSocket support for uvicorn
+httpx>=0.27                # needed by FastAPI's test client

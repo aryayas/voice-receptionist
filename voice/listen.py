@@ -88,15 +88,28 @@ class Endpointer:
 
 
 def record_until_silence(sample_rate: int = config.SAMPLE_RATE, calibrate_seconds: float = 0.5,
-                         verbose: bool = True, **endpointer_kwargs) -> np.ndarray:
-    """Listen on the mic until the speaker finishes. Returns audio (empty on timeout)."""
-    global last_threshold
-    import sounddevice as sd  # imported here so tests run without audio hardware
+                         verbose: bool = True, stream_factory=None, threshold: float | None = None,
+                         should_stop=None, **endpointer_kwargs) -> np.ndarray:
+    """Listen until the speaker finishes. Returns audio (empty on timeout).
 
-    with sd.InputStream(samplerate=sample_rate, channels=1, dtype="float32") as stream:
+    stream_factory: where audio comes from. Default = the microphone. B6 passes
+                    a phone line instead; anything with .read(n) -> (array (n, 1), _)
+                    used as a context manager works.
+    threshold:      skip calibration and use this loudness threshold.
+    should_stop:    optional callable; return True to give up early (e.g. caller hung up).
+    """
+    global last_threshold
+    if stream_factory is None:
+        import sounddevice as sd  # imported here so tests run without audio hardware
+
+        def stream_factory():
+            return sd.InputStream(samplerate=sample_rate, channels=1, dtype="float32")
+
+    with stream_factory() as stream:
         # 1) Measure room noise so the threshold suits YOUR room
-        noise, _ = stream.read(int(sample_rate * calibrate_seconds))
-        threshold = threshold_from_noise(noise[:, 0])
+        if threshold is None:
+            noise, _ = stream.read(int(sample_rate * calibrate_seconds))
+            threshold = threshold_from_noise(noise[:, 0])
         last_threshold = threshold
         ep = Endpointer(sample_rate=sample_rate, threshold=threshold, **endpointer_kwargs)
         if verbose:
@@ -105,6 +118,8 @@ def record_until_silence(sample_rate: int = config.SAMPLE_RATE, calibrate_second
         # 2) Feed ~30 ms blocks until the endpointer decides
         state = WAITING
         while state not in (DONE, TIMEOUT):
+            if should_stop is not None and should_stop():
+                return np.zeros(0, dtype=np.float32)
             block, _ = stream.read(ep.block_size)
             new_state = ep.feed(block[:, 0])
             if verbose and new_state == SPEAKING and state == WAITING:
